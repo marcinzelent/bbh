@@ -1,0 +1,107 @@
+# Context Control
+
+Context Control is a frontend for a shared context library, local AI chat and MCP administration. The built-in workspace starts with fictional Studio Nord documents. Connected mode integrates with a team’s own file storage, context resolution and MCP services.
+
+## Run locally
+
+Run the source folder on a stable browser origin. The standalone distribution can also be opened directly in a browser.
+
+```sh
+python3 -m http.server 4173 --bind 127.0.0.1
+```
+
+Open `http://127.0.0.1:4173/`. Use **Workspace settings** to add the local workspace API and local model endpoint. With no workspace endpoint configured, documents and workspace activity are stored in the browser. If a configured workspace fails to connect, the app shows the connection error. Connected document contents are held in memory. Chat history and the automatic capture preference are stored in the local browser profile, scoped to the API, workspace and person.
+
+## Product flows
+
+- **Home and local chat.** The home page opens with a composer scoped to the full context by default. Select a file to limit the chat to that document. Sending the first message moves the composer to the bottom of a conversation. The menu button opens the library, chat history, dashboard and connections. With a local model connected, the app sends selected excerpts to that service for answers and edit proposals. Without a model, it displays matching excerpts. Dictation uses an installed English language pack or the local transcription service.
+- **Context library.** Search by filename or document content. Open, edit, import, copy or download individual Markdown files. For sharing in a messenger, select sections, preview their exact text and copy the excerpt. The combined editor can change multiple files at once. Its export is assembled from their latest contents. In connected mode, the file service supplies file contents and the authorized `CONTEXT.md` export.
+- **Folder uploads.** Each topic opens a folder with its context Markdown and related files. Use the chat’s plus button to upload files and attach them to the current message, or upload directly from a folder. A scoped chat saves uploads to its own folder. Full-context chat asks for the destination. Files persist in the current browser profile under the workspace and person and can be downloaded from the folder. The chat can read the first 12 KB of each explicitly attached text-based file. PDFs, images and other binary formats are stored for download. Removing a chat attachment leaves the uploaded file in its folder. Uploads are local to this browser profile and are excluded from the combined Markdown export and MCP retrieval.
+- **File chat.** A document’s composer is scoped to that file and its conversation. Questions highlight the selected passages when they can be matched unambiguously in the document. Edit requests use that file’s contents and show a proposal for review before saving.
+- **Chat history.** Search and reopen conversations. Save a manual context note or review suggestions from a local model. Optional automatic capture uses the local model to summarize durable information when a conversation is finished and append it to the appropriate Markdown files. A file chat can contribute only to its own file.
+- **Source freshness.** See when sources were checked and which documents need review. A source sync can be requested from the library. The file service detects stale information and schedules checks. Suggestions carry the version they were based on and show the original alongside the proposed text. Applying one requires write access.
+- **MCP monitoring.** See requests, agents, people, approvals and withheld sections. The workspace service supplies authorized details and saves policy changes and individual decisions. Local request testing applies the configured sensitivity threshold to matching excerpts.
+- **MCP connections.** The workspace supplies its MCP endpoint and client status. Teams use that endpoint to configure clients such as ChatGPT or Claude.
+
+## Workspace API
+
+For example, use `http://127.0.0.1:8765/api/context-control/v1`. Paths below are relative to that address. The browser accepts loopback HTTP(S) endpoints. The workspace server authenticates the person and verifies their tenant, role and permissions. If frontend and API use separate ports, configure CORS for the exact frontend origin with credentials and `If-Match`. The server checks the origin on write requests and implements CSRF protection appropriate to its authentication method.
+
+| Method and path | Contract |
+| --- | --- |
+| `GET /workspace` | Returns `{account, policy, documents, agents, suggestions, activity, checkedAt?}` with authorized activity from the last 30 calendar days. |
+| `GET /documents/:id` | Returns the file’s metadata and `content`. |
+| `POST /documents` | Creates a file from `{title, description, content, level}` and returns the full file. The server assigns its ID, filename and version. |
+| `PUT /documents/:id` | Accepts the same body as creation and the file version in `If-Match`. Returns the saved file. |
+| `GET /documents/collection` | Returns all files in the combined export with metadata, versions and `content`, in export order. Requires write and export permissions. |
+| `PUT /documents/collection` | Accepts `{changes: [{id, version, content}]}`. Verifies all versions and permissions in one transaction. A conflict returns 412 and saves no changes. |
+| `GET /export` | Returns the authorized combined export with `Content-Type: text/markdown`. |
+| `POST /search` | Accepts `{query}` and returns metadata for matching files the person can access. |
+| `POST /context/resolve` | Accepts `{prompt, docId: string \| null}` and returns authorized excerpts selected for the local chat. |
+| `GET /activity/:id` | Returns an activity record plus `shared`, visible `pending`, optional `reason` and `withheldFiles: [{name, total, needsApproval}]`. |
+| `POST /activity/:id/decision` | Accepts `{decision: "approved" \| "rejected"}` and the displayed version in `If-Match`. |
+| `PUT /policy` | Accepts `{threshold}` and the policy version in `If-Match`. |
+| `PATCH /agents/:id` | Accepts `{enabled}` and the client version in `If-Match`. |
+| `GET /suggestions/:id` | Returns suggestion metadata with `original`, `proposed` and `documentVersion`. |
+| `POST /suggestions/:id/decision` | Accepts `{action: "apply" \| "dismiss", documentVersion}` and the suggestion version in `If-Match`. The server checks the underlying file before applying a suggestion. |
+| `POST /sync` | Accepts `{}` to request a source check. Workspace metadata reports progress through `checkedAt`, document freshness and suggestions. |
+
+### Fields
+
+- `account` has `id`, `name`, `person: {id, name, role}` and optionally `mcpEndpoint`. Its `permissions` flags are `writeDocuments`, `exportContext`, `viewActivity`, `managePolicy`, `reviewRequests` and `manageConnections`.
+- `policy` has `threshold` and `version`. Sensitivity levels are `low`, `medium` and `high`.
+- Document metadata contains `id`, `title`, `name`, `description`, `level`, `version`, `updated` and optionally `reviewedAt`, `icon`, `color` and `freshness`. Freshness values are `current`, `review` and `stale`.
+- An excerpt has `docId`, `index`, `name`, `heading`, `level` and `text`. Withheld context metadata omits text the role or request is unauthorized to see.
+- A client has `id`, `name`, `color`, `enabled`, `version` and optionally `endpoint` and `lastSeenAt`.
+- An activity record has `id`, `date`, `agentId`, `agent`, `actor`, the role-visible `prompt`, `status`, `threshold`, `sharedCount`, `withheldCount` and `version`. Status values are `allowed`, `pending`, `blocked`, `approved` and `rejected`.
+- Suggestion metadata contains `id`, `docId`, `title`, `instruction` and `version`.
+
+Timestamps use ISO 8601. Versions are opaque strings containing letters, digits and `.`, `_`, `:` or `-`. The frontend sends quoted ETags in `If-Match`. Use HTTP 412 for concurrent changes, 401 for missing authentication and 403 for insufficient permissions. Writes without response objects return a 2xx status. On MCP requests, the workspace server verifies the tenant, client, person and permission before selecting, filtering and releasing context.
+
+## Local model service
+
+Set a separate loopback endpoint such as `http://127.0.0.1:8765`. For a separate port, the model service needs CORS configured for the exact frontend origin.
+
+| POST | Request | Success response |
+| --- | --- | --- |
+| `/chat` | JSON with `prompt`, `messages: [{role, text}]` and `context` containing selected excerpts | `{"text":"…"}` |
+| `/organize` | JSON with `document: {title, name, markdown}` and `instruction` | `{"markdown":"…"}` |
+| `/organize-context` | JSON with `documents: [{id, title, name, markdown}]` and `instruction` | `{documents: [{id, markdown}]}` with proposed changes for existing IDs |
+| `/capture-chat` | JSON with `messages: [{role, text}]` and authorized `documents: [{id, name, title, description}]`. The model summarizes supported, durable information and assigns it to those IDs. | `{suggestions: [{docId, markdown}]}`. Returns an empty list when nothing qualifies. |
+| `/transcribe` | Multipart form with `audio` and `language=en` | `{"text":"…"}` |
+
+## Design references
+
+These ten startup product entry points place the main prompt in the first view. Context Control uses the same placement principle and its own composition with the product name, a sentence describing its purpose and a single composer.
+
+| Product | Observed entry point |
+| --- | --- |
+| [ChatGPT](https://chatgpt.com/) | Leading question and composer |
+| [Perplexity](https://www.perplexity.ai/) | Central search composer with modes |
+| [Lovable](https://lovable.dev/) | Product heading above a build prompt |
+| [Bolt](https://bolt.new/) | Heading, description and build prompt |
+| [v0](https://v0.app/) | Leading question and editable composer |
+| [Base44](https://base44.com/) | App prompt with controls underneath |
+| [Rork](https://rork.com/) | Broad mobile app prompt below the headline |
+| [Kimi](https://www.kimi.com/) | Central composer with chat and task entry points |
+| [Genspark](https://www.genspark.ai/) | Visible all-purpose prompt field |
+| [MiniMax Code](https://agent.minimax.io/) | Product heading followed by the assistant composer |
+
+The supplied Muse screenshots informed the document covers’ grain, muted tones and directional light. The original contact sheet was generated with the built-in ImageGen tool and is saved as [assets/document-covers.jpg](assets/document-covers.jpg).
+
+<details>
+<summary>Cover artwork prompt</summary>
+
+> Use case: productivity-visual. Asset type: one six-panel contact sheet used as the full-bleed artwork for Markdown document covers in Context Control. Create an original macro studio photograph contact sheet of luminous folded translucent drafting vellum, matte book cloth and finely grained paper. Exact grid: three identical-width columns and two identical-height rows, edge to edge with no gutters or frames, all six independent photographic compositions. Upper row from left: muted petroleum blue and pale cyan, cool periwinkle blue with brushed silver, muted cinnamon red with warm stone. Lower row from left: deep sage and jade, rose clay and dark burgundy, ink blue with graphite and a pale crease. In each cell keep the upper-left area darker and calm for a white title added in HTML, place the broad curled paper seam or softly illuminated edge primarily on the right or lower right. Deep, rich colors, tactile matte surfaces, directionally lit and slightly imperfect like an editorial art-book cover. Strong differentiation across the six cells. Landscape, top-down artwork, no perspective on the overall contact sheet. No text, no labels, no numbers, no logos, no watermarks, no foreground objects or UI. Avoid neon, holographic rainbow, gloss blobs, digital particle effects, lens flare, people and animals.
+
+</details>
+
+## Source and tests
+
+`data.js` contains the sample workspace. `services.js` provides browser storage and the local model adapter. `workspace.js` implements the live API client and validates its data contracts. `document.js` renders Markdown, maps context highlights to source text and identifies edit requests. `chats.js` stores conversations and validates chat capture targets. `attachments.js` stores original files in IndexedDB and reads bounded text excerpts. `app.js` connects the frontend to both modes.
+
+Run the tests with Node.js. No package installation is needed.
+
+```sh
+node --test test/*.test.cjs
+```

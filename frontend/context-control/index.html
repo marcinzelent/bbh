@@ -1,0 +1,32 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="light">
+  <meta name="description" content="A local AI chat, Markdown context library and MCP approvals for teams.">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self'; font-src 'self'; img-src 'self' blob: data:; connect-src http://localhost:* http://127.0.0.1:* http://[::1]:* https://localhost:* https://127.0.0.1:* https://[::1]:*; base-uri 'none'; form-action 'none'">
+  <title>Context Control</title>
+  <link rel="stylesheet" href="styles.css">
+  <script defer src="data.js"></script>
+  <script defer src="services.js"></script>
+  <script defer src="workspace.js"></script>
+  <script defer src="document.js"></script>
+  <script defer src="chats.js"></script>
+  <script defer src="attachments.js"></script>
+  <script defer src="app.js"></script>
+</head>
+<body>
+  <a class="skip" href="#main">Skip to content</a>
+  <div class="shell" id="shell">
+    <button class="edge-menu" id="edge-menu" type="button" data-action="toggle-menu" aria-label="Open menu" aria-expanded="false" aria-controls="sidebar"><span></span><span></span><span></span></button>
+    <div class="navigation-scrim" data-action="close-menu" aria-hidden="true"></div>
+    <aside class="sidebar" id="sidebar" aria-label="Sidebar" inert></aside>
+    <div class="workspace">
+      <main id="main" class="main" tabindex="-1"></main>
+    </div>
+  </div>
+  <dialog id="dialog" aria-labelledby="dialog-title"></dialog>
+  <div id="toast" class="toast" role="status" aria-live="polite"></div>
+</body>
+</html>
