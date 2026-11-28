@@ -285,6 +285,8 @@ synthgen:
 
 To allow **Robin & Sam** (`APP` on port `8000`) and **Marcin & Constantin** (`AI` on port `8001`) to build in parallel and integrate cleanly, the two services communicate over JSON HTTP.
 
+> **Authentication & Capability Isolation**: All privileged App $\rightarrow$ AI endpoints (`/ai/ingest`, `/ai/files/*`, `/ai/workspaces`, `/ai/graph`, `/ai/audit-events`, `/ai/approvals/*`) require `X-VaultGraph-Token: <VAULTGRAPH_ADMIN_TOKEN>` (or `Authorization: Bearer <token>`). Untrusted Agents over MCP or unauthenticated `POST /ai/query` never receive `approval_id` capability tokens or raw denied facts.
+
 ### 5.1 `POST /ai/ingest` (App $\rightarrow$ AI)
 Triggered when a file is uploaded or re-indexed.
 ```json

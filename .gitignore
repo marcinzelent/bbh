@@ -1,0 +1,42 @@
+# Python & virtual environments
+__pycache__/
+*.py[cod]
+*$py.class
+.venv/
+venv/
+*.egg-info/
+.pytest_cache/
+.ruff_cache/
+.mypy_cache/
+
+# Node / Frontend
+node_modules/
+dist/
+build/
+.next/
+
+# Environment variables & secrets (never commit keys!)
+.env
+.env.*
+!.env.example
+
+# Local Vault storage, databases & runtime state
+data/vault/
+data/kg_state.json
+*.db
+*.sqlite
+*.sqlite3
+
+# Downloaded / compiled model weights & llama.cpp checkout
+*.gguf
+*.safetensors
+*.bin
+*.pt
+*.tar
+llama.cpp-src/
+llama.cpp-bin/
+ai/guardian/models/
+ai/guardian/distil-runs/**/output/
+ai/guardian/distil-runs/**/check/
+my-model/
+my-model-merged/

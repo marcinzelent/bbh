@@ -132,9 +132,10 @@ llama-server -m guardian.gguf --jinja --port 8080 --chat-template-kwargs '{"enab
 bbh/
 ├── README.md                # Project overview, Distil Labs workflow & quickstart
 ├── ARCHITECTURE.md          # Detailed system design, schemas, configs & API contracts
-├── app/                     # GUI Application (Robin & Sam)
+├── app/                     # GUI Application — Planned / App Team target (Robin & Sam)
 │   ├── frontend/            # Sandbox manager, interactive KG view, live audit/approvals & offline playground
 │   └── backend/             # File vault (FS), SQLite metadata/audit DB, REST & SSE events
+├── database/                # SQLite schema (`schema.sql`) for workspaces, files, audit events & approvals
 └── ai/                      # AI, Knowledge Graph, MCP & Distil Labs Guardian (Marcin & Constantin)
     ├── mcp_server/          # FastMCP server exposing list_workspaces & query_knowledge_graph
     ├── orchestrator/        # Deterministic scope filter -> retrieval -> Guardian -> audit/approval pipeline
