@@ -129,8 +129,10 @@ python3 ai/guardian/tools/score_local.py ai/guardian/dataset --port 8080
 
 ### 2. Run VaultGraph Services Offline
 1. **Guardian SLM Server (`:8080`)**: `bash ai/guardian/tools/serve_local.sh` (serves `775 MB` `Qwen3.5-0.8B Q8_0` with 2 parallel KV slots; pass `2b` for `Qwen3.5-2B Q4_K_M` or `base` for untrained baseline)
-2. **AI, KG & MCP Service (`:8001`)**: `python3 -m ai.api.app` (and `python3 -m ai.mcp_server.server` for `stdio` MCP — auto-connects to `:8001` or `:8050`)
-3. **Frontend & Dev Inspector**: Context Control Web UI (`frontend/context-control/`) and the standalone AI/KG/MCP Dev Workbench (`python3 -m ai.test_app.app` on `http://127.0.0.1:8050`)
+2. **AI, KG, Context Control & MCP Service (`:8001`)**: `python3 -m ai.api.app`
+   - Serves the **Context Control Web UI** at `http://127.0.0.1:8001/context-control/` with **zero-config auto-connect** to `/context-control/api/v1` (live Knowledge Graph sync for Markdown & original file uploads, sharing policy, connector toggles, live MCP/Guardian/Gemini 4 firewall tester, and one-click `ASK_USER` approvals) and `/context-control/api/runtime` (local chat synthesis, Markdown organization & chat capture), falling back cleanly to browser-only mode when offline.
+   - Exposes both **Streamable HTTP MCP** (`http://127.0.0.1:8001/mcp`) and **`stdio` MCP** (`python3 -m ai.mcp_server.server`, auto-connecting to `:8001` or `:8050`).
+3. **Standalone Dev Workbench (`:8050`)**: `python3 -m ai.test_app.app` on `http://127.0.0.1:8050` (interactive force graph, 3-way Raw vs. Heuristic vs. SLM diff, and live `test.jsonl` GGUF evaluator)
 
 ### 3. Run External Gemini 4 MCP Untrusted Agent (Google DeepMind Track)
 Supports **`gemini-4-hydrogen`** (default fast MCP), **`gemini-4-neon`** (balanced reasoning), and **`gemini-4-carbon`** (deep multi-workspace parallel reasoning) strictly outside the local trust boundary over `stdio` MCP (`ai/agents/gemini_ua.py`), plus `GET /ai/agent/status` and `POST /ai/agent/gemini` on `:8001`:
@@ -144,16 +146,34 @@ python3 -m ai.agents.gemini_ua --interactive --model neon --standalone
 python3 -m ai.agents.gemini_ua "Which database port does analytics-service use?" --offline --standalone
 ```
 
-### 4. Multi-Format Corporate Dataset, Test Workbench & End-to-End RAG
+### 4. Offline ClickHouse (`chDB`) Observability, Vector Search & Distillation Flywheel (ClickHouse Track)
+VaultGraph embeds **ClickHouse `26.11.1` in-process via `chDB`** (`ai/analytics/clickhouse_store.py`)—running **100% offline with zero server setup** while keeping raw vault facts **AES-256-GCM encrypted at rest** inside `MergeTree`:
+- **Live AI Firewall `MergeTree` Telemetry & Human Feedback (`ReplacingMergeTree`)**: Tracks per-sandbox `ALLOW`/`REDACT`/`ASK_USER`/`DENY` rates, `quantileTDigest` `p50`/`p95` Guardian latency, blocked prompt-injection spikes, `ARRAY JOIN` PII category hits, and human `ASK_USER` overrides.
+- **Continuous Distillation Flywheel $\rightarrow$ Distil Labs**: Deduplicates live MCP edge cases (`LIMIT 1 BY ...`) and human-verified `ASK_USER` decisions into ready-to-upload `traces.jsonl` (Teacher relabelling) or `train.jsonl` (2-turn student top-up) bundles under `./data/distil_exports/` with automatic `test.jsonl` overlap exclusion.
+- **Native `cosineDistance` Vector Search & Zero-Copy JSONL SQL**: Runs 384d `cosineDistance` vector search over `kg_vectors` (respecting `VAULT_ONLY` & MCP kill-switches) and queries all local Distil Labs `.jsonl` splits (`D0`–`D7`) and `SLM1`–`SLM4` `predictions.jsonl` zero-copy via `file(..., 'JSONEachRow')`:
+```bash
+# Zero-copy ClickHouse SQL analytics across all 4 Distil Labs dataset splits & 7 Teacher/SLM runs
+python3 -m ai.analytics.clickhouse_store distil-stats
+
+# Live MergeTree AI Firewall observability summary & ready-to-upload Distil Labs bundle export
+python3 -m ai.analytics.clickhouse_store observability
+python3 -m ai.analytics.clickhouse_store export --mode traces --write-bundle
+```
+
+### 5. Multi-Format Corporate Dataset, Test Workbench & End-to-End RAG
 VaultGraph ships with a reproducible **25-file corporate mock portfolio** ([`data/mock_company/`](./data/mock_company/README.md)) representing **VektorPulse Digital GmbH** across 4 B2B client accounts (*Helios MedTech AG*, *Nordstern Bank AG*, *Baltic Freight Logistics GmbH*, *VerdePulse Energy SE*) and internal operations—covering `.pdf`, `.docx`, `.pptx`, `.xlsx`, `.eml` (with CSV attachments), `.csv`, `.json`, and `.md` across `PUBLIC`, `INTERNAL`, `CONFIDENTIAL`, and `SECRET` sandboxes:
 ```bash
 # Regenerate all 25 mock client files (and optionally seed data/vault/ + data/kg_state.json)
 python3 data/mock_company/generate_mock_data.py --ingest
 
-# Launch the interactive KG & Guardian Test Workbench on http://127.0.0.1:8050
+# Launch the interactive KG, Guardian & ClickHouse OLAP Workbench on http://127.0.0.1:8050
 python3 -m ai.test_app.app
 
-# Run the full automated regression suite (KG anti-bleed, multi-format RAG, Guardian, MCP, Dev Workbench & Gemini UA)
+# Inspect offline ClickHouse (chDB) Distil Labs SQL stats & export live firewall traces into a Distil bundle
+python3 -m ai.analytics.clickhouse_store distil-stats
+python3 -m ai.analytics.clickhouse_store export --mode traces --write-bundle
+
+# Run the full automated regression suite (KG anti-bleed, multi-format RAG, Guardian, ClickHouse chDB, MCP, Workbench & Gemini UA)
 python3 -m pytest -q && node --test frontend/context-control/test/*.test.cjs
 ```
 
@@ -172,7 +192,8 @@ bbh/
 ├── database/                # SQLite schema (`schema.sql`) for workspaces, files, audit events & approvals (Robin & Sam)
 └── ai/                      # AI, Knowledge Graph, MCP & Distil Labs Guardian (Marcin & Constantin)
     ├── agents/              # External Gemini 4 (Carbon / Neon / Hydrogen) MCP Client Agent (`gemini_ua.py`)
-    ├── api/                 # Authenticated FastAPI service (:8001) for ingest, graph, query & approval contracts
+    ├── analytics/           # Embedded offline ClickHouse (`chDB`) MergeTree observability, cosineDistance & Distil flywheel
+    ├── api/                 # Authenticated FastAPI service (:8001) for ingest, graph, query, analytics & approval contracts
     ├── test_app/            # AI, KG & MCP Dev Workbench (:8050) — force graph, 3-way policy diff, MCP sync & GGUF eval
     ├── mcp_server/          # MCP server (FastMCP + built-in stdio JSON-RPC) exposing list_workspaces & query_knowledge_graph
     ├── orchestrator/        # Deterministic scope filter -> retrieval -> Guardian -> audit/approval pipeline
@@ -192,7 +213,7 @@ Once the core offline **Distil Labs** pipeline is complete, VaultGraph's modular
 | **Aikido — Most Secure Build** | Continuous SAST/SCA/secret scanning on `bbh` repo; zero exposed keys, strict path sanitization & parameterized queries from commit 1. | None (build-time scan) |
 | **Google DeepMind — Best Use of Gemini** | **Implemented (`ai/agents/gemini_ua.py`)**: Live **Gemini 4 (`Carbon` / `Neon` / `Hydrogen`)** MCP Client Agent with `thoughtSignature` continuity, parallel MCP tool calls, and Distil Labs Guardian redaction. | External `UA` only; switches seamlessly to local Offline UA when offline |
 | **Vonage — Lock It Down with 2FA** | Step-up OTP verification via **Vonage Verify API** when Guardian returns `ASK_USER` on `SECRET` facts or when unlocking a `SECRET` workspace. | Falls back to local GUI approval when offline |
-| **ClickHouse — Best Build on ClickHouse** | Embedded in-process **`chDB` (local ClickHouse)** powering real-time MCP firewall audit analytics & `cosineDistance` vector search. | 100% local & offline |
+| **ClickHouse — Best Build on ClickHouse** | **Implemented (`ai/analytics/clickhouse_store.py`)**: Embedded in-process **`chDB` (ClickHouse `26.11`)** powering AES-256-GCM encrypted `MergeTree` MCP firewall observability, `cosineDistance` 384d vector search, zero-copy Distil Labs `.jsonl` SQL analytics, and continuous `traces.jsonl` / `train.jsonl` distillation flywheel export. | 100% local & offline |
 | **Tavily — Best Use of Tavily** | Equipping the external Gemini `UA` with `tavily_search` (public web) alongside `vaultgraph_mcp` (gated private KG). | External `UA` only |
 | **Gradium — Best Use of Voice** | Optional realtime voice interface on the `UA` / spoken security alerts on `ASK_USER` & `DENY` events. | Optional UI add-on |
 

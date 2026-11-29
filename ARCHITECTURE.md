@@ -40,6 +40,7 @@ flowchart TB
             INGEST["Offline Ingestion Pipeline<br/>Multi-Format Parser + Chunker + Triple Extractor"]
             RET["Hybrid Retrieval Engine<br/>BM25 + Degree-Damped Subgraph + 384d Vector"]
             KG[("Knowledge Graph<br/>Edge/File Provenance Store")]
+            CH[("Embedded ClickHouse (chDB 26.11)<br/>Encrypted MergeTree Telemetry,<br/>cosineDistance & Distil Flywheel")]
         end
 
         subgraph LLM["LOCAL SLM RUNTIME — Port 8080"]
@@ -57,6 +58,8 @@ flowchart TB
     MCP <--> ORC
     ORC <--> RET
     RET <--> KG
+    ORC -->|"Encrypted MergeTree + Feedback"| CH
+    KG -.->|"384d Vectors"| CH
     ORC <-->|"OpenAI HTTP /v1/chat/completions"| GUARD
     ORC <-->|"Policy Lookup + Audit Events +<br/>ASK_USER Approvals"| BE
 ```
@@ -447,6 +450,25 @@ Pushed by `ORC` whenever an MCP query executes so `FE` updates live via SSE/WebS
 }
 ```
 
+### 5.6 `/ai/analytics/*` — Embedded ClickHouse (`chDB`) Observability, Vector Search & Distillation Flywheel (Admin Auth Required)
+All ClickHouse endpoints execute **100% offline in-process** via `chdb` (`ClickHouse 26.11.1.1`) using typed ClickHouse query parameters (`{ws:String}`, `{qvec:Array(Float32)}`) and AES-256-GCM encrypted `candidate_fact_enc` columns:
+- `GET /ai/analytics/observability?workspace_id=finance&recent_limit=20` $\rightarrow$ Real-time `MergeTree` aggregations (`ALLOW`/`REDACT`/`ASK_USER`/`DENY` counts, gated/blocked rates, blocked prompt-injection & broad-fishing counts, `quantileTDigest` `p50`/`p95` latency, per-sandbox breakdown, and `ARRAY JOIN` PII categories caught).
+- `POST /ai/analytics/vector-search` (`{ query, workspace_id, customer_id, case_id, top_k }`) $\rightarrow$ Native ClickHouse `cosineDistance(embedding, {qvec:Array(Float32)})` semantic vector retrieval over `kg_vectors`, strictly pre-filtered by `mcp_enabled`, `VAULT_ONLY`, customer/case scope, and user ACLs.
+- `GET /ai/analytics/distillation` $\rightarrow$ Zero-copy ClickHouse `file(..., 'JSONEachRow')` SQL analytics across local Distil Labs datasets (`D0`–`D7`, 3,862 rows) and Teacher/SLM `predictions.jsonl` runs (`TE1`–`TE4`, `SLM1`–`SLM4`), plus live flywheel buffer counts.
+- `POST /ai/analytics/distillation-export` (`{ mode: "traces" | "train", workspace_id, scrub_raw_secrets, limit, write_bundle }`) $\rightarrow$ Deduplicates live MCP evaluations (`LIMIT 1 BY ...`) + gold-standard human `ASK_USER` overrides (`ReplacingMergeTree`) into a ready-to-upload Distil Labs Dataset bundle (`./data/distil_exports/chdb-<mode>-<timestamp>/`) with zero overlap against frozen `test.jsonl`.
+
+### 5.7 Context Control Frontend $\leftrightarrow$ AI Backend Bridge (`ai/api/context_control.py`, `ai/api/context_control_runtime.py`)
+When `python3 -m ai.api.app` runs on `:8001`, VaultGraph hosts `frontend/context-control/` at `/context-control/` and bridges the UI directly to `KnowledgeGraphStore`, `OrchestratorPipeline`, `GuardianClient`, and `VaultGraphMCPDispatcher` (strictly restricted to localhost `Origin`/`Host` with CSRF & ETag concurrency checks):
+- **Auto-Connect & Encrypted Persistence**: `workspace.js` (`defaultEndpoints`) auto-connects to `/context-control/api/v1` and `/context-control/api/runtime` out of the box, falling back silently to browser-only `IndexedDB`/`localStorage` mode if `:8001` is unreachable. Connected workspace state (`cc_state` in `database/schema.sql`) is encrypted at rest via AES-256-GCM in SQLite.
+- **Live Markdown & Context Library KG Sync**:
+  - Creating, editing, batch-saving, or applying update suggestions on Markdown context files (`BUSINESS.md`, `INVESTORS.md`, etc.) with `If-Match` ETags immediately re-indexes chunks, entities, and triples in `KnowledgeGraphStore`.
+  - Original files uploaded in **Context Library** (`attachments.js` / `file-library.js`) sync via `PUT/DELETE /context-control/api/v1/library-files/{id}` with 3-tier AI access: **`MCP + Local AI`** (`PUBLIC`/`INTERNAL`/`CONFIDENTIAL`/`SECRET` in KG), **`Local only`** (`VAULT_ONLY` + `mcp_enabled=false`, never reaching MCP or Guardian), and **`No AI access`** / **Trash** (purged from KG).
+- **MCP Dashboard, Approvals, Policy & Streamable HTTP `/mcp`**:
+  - Maps persisted `OrchestratorPipeline` audit events and `PendingApproval` items into `/context-control/api/v1/workspace` and `/activity/{id}`; clicking **Approve once** / **Reject** (`POST /activity/{id}/decision`) resolves `ASK_USER` requests into single-use capability grants.
+  - Sharing policy (`low` / `medium` / `high` via `PUT /policy`) and per-connector switches (`PATCH /agents/{id}`) enforce pre-retrieval connector blocking and sensitivity thresholds live in `OrchestratorPipeline`.
+  - **Test MCP request** (`POST /context-control/api/v1/test-request`) executes live MCP gatekeeper evaluations (`Claude`, `ChatGPT`, `Cursor`) or full **`GeminiUntrustedAgent`** tool-calling runs (`Hydrogen` / `Neon` / `Carbon`) directly from the Dashboard, alongside Streamable HTTP JSON-RPC 2.0 at `POST /mcp`.
+- **100% Local AI Runtime (`/context-control/api/runtime/*`)**: Implements `/chat`, `/organize`, `/organize-context`, `/capture-chat`, and `/transcribe` with optional localhost-only OpenAI/Whisper adapters (`CONTEXT_CONTROL_LLM_URL`, `CONTEXT_CONTROL_STT_URL`) and zero-hallucination deterministic offline synthesis.
+
 ---
 
 ## 6. Distil Labs Distillation Results & Local Deployment
@@ -536,10 +558,24 @@ These extensions are intentionally isolated behind clean boundaries so the team 
   4. **Result**: Valid OTP $\rightarrow$ `ORC` releases `candidate_fact` to MCP; invalid/expired OTP $\rightarrow$ `DENY`.
 - **Offline Compatibility**: Controlled by an `ONLINE_2FA_ENABLED` flag—gracefully falls back to local GUI confirmation when Wi-Fi is off.
 
-### 7.4 ClickHouse — *Best Build on ClickHouse* (€500 Gift Card + $1k Credits) — *Marcin / Sam*
-- **Integration**: Use **`chDB`** (`pip install chdb` — ClickHouse embedded in-process for Python, **100% offline with zero server setup**) or local ClickHouse as the **AI Firewall Observability & Vector Store**:
-  - Log every MCP query, per-fact Guardian decision (`ALLOW`/`REDACT`/`ASK_USER`/`DENY`), workspace sensitivity level, and inference latency (`ms`).
-  - Power real-time security observability queries in the UI (blocked leakage rate by sandbox, adversarial query spikes, p50/p95 Guardian latency) and optional `cosineDistance` vector search over KG chunks.
+### 7.4 ClickHouse — *Best Build on ClickHouse* (€500 Gift Card + $1k Credits) — *Marcin & Sam* *(Implemented & Verified Live — 100% Offline)*
+- **Module**: `ai/analytics/clickhouse_store.py` (`python3 -m ai.analytics.clickhouse_store` / `vaultgraph-clickhouse`), wired into `OrchestratorPipeline`, authenticated FastAPI endpoints on `:8001` (`GET /ai/analytics/observability`, `POST /ai/analytics/vector-search`, `GET /ai/analytics/distillation`, `POST /ai/analytics/distillation-export`), and Tab 5 (**ClickHouse OLAP & Flywheel**) in the `:8050` Dev Workbench.
+- **Why ClickHouse Fits Distillation (Continuous Flywheel vs. Static JSONL)**:
+  - Static training splits (`train.jsonl` / `test.jsonl`) remain versioned `.jsonl` files for `distil` CLI compatibility, while embedded **`chDB` (`ClickHouse 26.11.1.1`)** powers the **high-volume production trace & human-feedback flywheel** feeding Iteration $N+1$:
+
+```mermaid
+flowchart LR
+    MCP["Live MCP Traffic &<br/>Adversarial Queries"] --> ORC["Orchestrator +<br/>Guardian SLM (:8080)"]
+    ASK["Human ASK_USER<br/>Approve / Deny"] --> CH
+    ORC -->|"AES-256-GCM candidate_fact_enc<br/>+ Latency & PII Tags"| CH[("Embedded ClickHouse (chDB)<br/>firewall_evaluations (MergeTree)<br/>human_feedback (ReplacingMergeTree)<br/>kg_vectors (Array(Float32))")]
+    CH -->|"LIMIT 1 BY Deduplication +<br/>test.jsonl Anti-Leak Filter"| BUNDLE["./data/distil_exports/<br/>traces.jsonl / train.jsonl"]
+    BUNDLE -->|"distil dataset create"| DISTIL["Distil Labs Next-Iter<br/>Teacher Relabel & LoRA"]
+```
+
+- **100% Offline In-Process Architecture (`chDB` `4.5.1` / ClickHouse `26.11.1`)**:
+  1. **Encrypted-at-Rest `MergeTree` AI Firewall Observability**: Logs every MCP query, per-fact Guardian decision (`ALLOW`/`REDACT`/`ASK_USER`/`DENY`), `quantileTDigest` `p50`/`p95` latency (`ms`), blocked prompt-injection/fishing flags, and `ARRAY JOIN` PII category counts—while encrypting raw vault `candidate_fact` strings with VaultGraph's **AES-256-GCM `VaultCipher`** before writing to `MergeTree`. Concurrent processes (`:8001`, `:8050`, standalone `mcp_server` subprocesses) isolate namespaces cleanly and auto-fallback on file-lock contention.
+  2. **Native `cosineDistance` Vector Search (`kg_vectors`)**: Indexes 384d Knowledge Graph edge & chunk embeddings in ClickHouse (`Array(Float32)`) and executes `cosineDistance(embedding, {qvec:Array(Float32)})` strictly pre-filtered by active MCP kill-switches, `VAULT_ONLY` exclusions, customer/case scope, and per-user ACLs.
+  3. **Zero-Copy Distil Labs JSONL Analytics & Continuous Distillation Flywheel**: Queries `test.jsonl`, `train.jsonl` (`D0`–`D7`), and Teacher/SLM `predictions.jsonl` zero-copy in place via `file(..., 'JSONEachRow')` (~245 ms across 3,862 dataset rows + 7 model eval runs), and exports curated live MCP edge cases + human `ASK_USER` overrides into ready-to-upload Distil Labs bundles (`./data/distil_exports/`).
 
 ### 7.5 Stretch Add-Ons (Only If Ahead of Schedule on Sunday)
 - **Tavily (*Best Use of Tavily*)**: Add `tavily_search` as a second tool alongside `vaultgraph_mcp` inside `gemini_ua.py` so the external agent blends live public web research with Guardian-protected private KG facts.

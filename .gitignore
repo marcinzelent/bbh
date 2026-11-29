@@ -22,6 +22,8 @@ build/
 
 # Local Vault storage, databases & runtime state
 data/vault/
+data/chdb/
+data/distil_exports/
 data/kg_state.json
 ai/data/
 *.db

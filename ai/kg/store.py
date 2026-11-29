@@ -251,6 +251,12 @@ class KnowledgeGraphStore:
             return self.sqlite_backend.is_encrypted
         return self._json_cipher is not None
 
+    @property
+    def active_cipher(self) -> VaultCipher | None:
+        if self.sqlite_backend is not None:
+            return self.sqlite_backend.cipher
+        return self._json_cipher
+
     def close(self) -> None:
         if self.sqlite_backend is not None:
             self.sqlite_backend.close()
@@ -787,24 +793,18 @@ class KnowledgeGraphStore:
                 self._inverted_chunks.setdefault(t, set()).add(cid)
         self._chunk_matrix = c_mat
 
-    def retrieve(
+    def resolve_allowed_files(
         self,
-        query: str,
         workspace_id: str | None = None,
-        top_k: int = 5,
         *,
         customer_id: str | None = None,
         case_id: str | None = None,
         user: UserRecord | None = None,
-    ) -> list[CandidateFact]:
-        """Hybrid BM25/IDF + vectorized cosine + degree-damped subgraph retrieval with hard scope & ACL filters."""
+    ) -> dict[str, FileRecord]:
+        """Return files visible after MCP kill-switches, VAULT_ONLY, customer/case scope, and User ACLs."""
         q_cust = _norm_scope_id(customer_id)
         q_case = _norm_scope_id(case_id)
-
         with self._lock:
-            if len(self._edge_id_to_row) != len(self.edges) or len(self._chunk_id_to_row) != len(self.chunks):
-                self._rebuild_search_index_unlocked()
-
             allowed_files: dict[str, FileRecord] = {}
             for fid, frec in self.files.items():
                 ws = self.workspaces.get(frec.workspace_id)
@@ -838,7 +838,29 @@ class KnowledgeGraphStore:
                     continue
 
                 allowed_files[fid] = frec
+            return allowed_files
 
+    def retrieve(
+        self,
+        query: str,
+        workspace_id: str | None = None,
+        top_k: int = 5,
+        *,
+        customer_id: str | None = None,
+        case_id: str | None = None,
+        user: UserRecord | None = None,
+    ) -> list[CandidateFact]:
+        """Hybrid BM25/IDF + vectorized cosine + degree-damped subgraph retrieval with hard scope & ACL filters."""
+        with self._lock:
+            if len(self._edge_id_to_row) != len(self.edges) or len(self._chunk_id_to_row) != len(self.chunks):
+                self._rebuild_search_index_unlocked()
+
+            allowed_files = self.resolve_allowed_files(
+                workspace_id=workspace_id,
+                customer_id=customer_id,
+                case_id=case_id,
+                user=user,
+            )
             if not allowed_files:
                 return []
 

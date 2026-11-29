@@ -18,6 +18,7 @@ from typing import Literal
 
 import httpx
 
+from ai.analytics.clickhouse_store import ClickHouseObservabilityStore
 from ai.guardian.anonymizer import SessionPseudonymizer
 from ai.guardian.client import DecisionType, GuardianClient, GuardianInput, GuardianResult
 from ai.kg.store import CandidateFact, KnowledgeGraphStore, UserRecord, _norm_scope_id
@@ -86,9 +87,14 @@ class OrchestratorPipeline:
         app_base_url: str | None = None,
         approval_ttl_seconds: float | None = None,
         sqlite_backend: SQLiteVaultBackend | None = None,
+        clickhouse_store: ClickHouseObservabilityStore | None = None,
     ) -> None:
         self.kg = kg
         self.sqlite_backend = sqlite_backend if sqlite_backend is not None else kg.sqlite_backend
+        self.clickhouse = clickhouse_store or ClickHouseObservabilityStore(
+            storage_path=kg.storage_path,
+            cipher=kg.active_cipher,
+        )
         self.pseudonymizer = SessionPseudonymizer(sqlite_backend=self.sqlite_backend)
         self.guardian = guardian or GuardianClient(pseudonymizer=self.pseudonymizer)
         # Share the persisted pseudonymizer with the Guardian client unless explicitly overridden
@@ -121,6 +127,7 @@ class OrchestratorPipeline:
             for gr in self.sqlite_backend.load_approval_grants():
                 self._approved_grants[gr["approval_id"]] = ApprovalGrant(**gr)
             self._purge_expired_unlocked()
+            self.clickhouse.backfill_from_audit_events(list(self.audit_log), kg=self.kg)
 
     def close(self) -> None:
         self._http.close()
@@ -133,6 +140,7 @@ class OrchestratorPipeline:
             self.pseudonymizer.clear()
             if self.sqlite_backend is not None:
                 self.sqlite_backend.clear_audit_and_approvals()
+            self.clickhouse.clear()
 
     def _purge_expired_unlocked(self, now: float | None = None) -> None:
         ts = time.time() if now is None else now
@@ -444,10 +452,12 @@ class OrchestratorPipeline:
             "case_id": clean_case,
             "results": [asdict(ev) for ev in evaluations],
         }
+        cand_facts_by_id = {c.fact_id: c.fact_text for c in candidates}
         with self._lock:
             self.audit_log.appendleft(audit_event)
             if self.sqlite_backend is not None:
                 self.sqlite_backend.insert_audit_event(audit_event)
+            self.clickhouse.record_audit_event(audit_event, candidate_facts_by_id=cand_facts_by_id)
         self._push_audit_webhook(audit_event)
 
         return {
@@ -508,6 +518,7 @@ class OrchestratorPipeline:
             self.audit_log.appendleft(audit_event)
             if self.sqlite_backend is not None:
                 self.sqlite_backend.insert_audit_event(audit_event)
+            self.clickhouse.record_audit_event(audit_event)
         self._push_audit_webhook(audit_event)
         return {
             "request_id": request_id,
@@ -553,7 +564,13 @@ class OrchestratorPipeline:
                 self._approved_grants[approval_id] = grant
                 if self.sqlite_backend is not None:
                     self.sqlite_backend.upsert_approval_grant(asdict(grant))
-            return asdict(item)
+            resolved_dict = asdict(item)
+            self.clickhouse.record_human_feedback(
+                resolved_dict,
+                approved=approve,
+                resolved_at_iso=now_iso,
+            )
+            return resolved_dict
 
     def get_recent_audit_events(self, limit: int = 50) -> list[dict]:
         with self._lock:

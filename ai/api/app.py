@@ -136,6 +136,25 @@ class GeminiAgentRequest(BaseModel):
     fallback_to_offline: bool = True
 
 
+class ClickHouseVectorSearchRequest(BaseModel):
+    query: str = Field(..., min_length=1, max_length=2000)
+    workspace_id: str | None = Field(default=None, max_length=128)
+    customer_id: str | None = Field(default=None, max_length=128)
+    case_id: str | None = Field(default=None, max_length=128)
+    top_k: int = Field(default=5, ge=1, le=25)
+    include_raw_text: bool = False
+
+
+class DistillationExportRequest(BaseModel):
+    mode: Literal["traces", "train"] = "traces"
+    workspace_id: str | None = Field(default=None, max_length=128)
+    decisions: list[Literal["ALLOW", "REDACT", "ASK_USER", "DENY"]] | None = None
+    include_human_feedback: bool = True
+    scrub_raw_secrets: bool = False
+    limit: int = Field(default=500, ge=1, le=5000)
+    write_bundle: bool = False
+
+
 def _extract_admin_candidate(request: Request) -> str:
     header_tok = request.headers.get("X-VaultGraph-Token", "").strip()
     if header_tok:
@@ -219,6 +238,7 @@ def create_app(
     app.state.kg = kg
     app.state.guardian = guardian
     app.state.orchestrator = orc
+    app.state.clickhouse = orc.clickhouse
     app.state.admin_token = effective_admin_token
     app.state.admin_token_auto_generated = token_auto_generated
     app.state.require_user_auth = effective_require_user_auth
@@ -292,6 +312,8 @@ def create_app(
             "embedder_backend": kg.embedder.backend_name,
             "storage_backend": kg.storage_backend_name,
             "encrypted_at_rest": kg.is_encrypted_at_rest,
+            "clickhouse_enabled": orc.clickhouse.is_available,
+            "clickhouse_version": orc.clickhouse.clickhouse_version,
             "guardian_base_url": guardian.base_url,
             "guardian_server_reachable": slm_reachable,
             "guardian_fallback_mode": guardian.fallback_mode,
@@ -576,6 +598,44 @@ def create_app(
             raise HTTPException(status_code=502, detail=str(exc)) from exc
         finally:
             mcp_client.close()
+
+    @app.get("/ai/analytics/observability", dependencies=[Depends(require_admin)])
+    def get_clickhouse_observability(
+        workspace_id: str | None = Query(default=None, max_length=128),
+        recent_limit: int = Query(default=20, ge=1, le=100),
+    ) -> dict:
+        return orc.clickhouse.get_firewall_observability(
+            workspace_id=workspace_id,
+            recent_limit=recent_limit,
+        )
+
+    @app.post("/ai/analytics/vector-search", dependencies=[Depends(require_admin)])
+    def run_clickhouse_vector_search(req: ClickHouseVectorSearchRequest) -> dict:
+        return orc.clickhouse.vector_search(
+            query=req.query,
+            kg=kg,
+            workspace_id=req.workspace_id,
+            top_k=req.top_k,
+            customer_id=req.customer_id,
+            case_id=req.case_id,
+            include_raw_text=req.include_raw_text,
+        )
+
+    @app.get("/ai/analytics/distillation", dependencies=[Depends(require_admin)])
+    def get_clickhouse_distillation_analytics() -> dict:
+        return orc.clickhouse.analyze_distillation_artifacts()
+
+    @app.post("/ai/analytics/distillation-export", dependencies=[Depends(require_admin)])
+    def export_clickhouse_distillation(req: DistillationExportRequest) -> dict:
+        return orc.clickhouse.export_distillation_dataset(
+            mode=req.mode,
+            workspace_id=req.workspace_id,
+            decisions=list(req.decisions) if req.decisions else None,
+            include_human_feedback=req.include_human_feedback,
+            scrub_raw_secrets=req.scrub_raw_secrets,
+            limit=req.limit,
+            write_bundle=req.write_bundle,
+        )
 
     return app
 

@@ -778,6 +778,7 @@
             <button type="button" class="tab-btn" id="inspTabTable" onclick="setInspectorTab('table')">Triples Table</button>
             <button type="button" class="tab-btn" id="inspTabAudit" onclick="setInspectorTab('audit')">Live MCP Audit (<span id="auditCount">0</span>) &amp; Config</button>
             <button type="button" class="tab-btn" id="inspTabDistil" onclick="setInspectorTab('distil')">Distil Labs SLM Eval</button>
+            <button type="button" class="tab-btn" id="inspTabClickhouse" onclick="setInspectorTab('clickhouse')">ClickHouse OLAP &amp; Flywheel</button>
           </div>
           <select id="graphFilterWs" style="width:auto; padding:4px 8px; font-size:0.78rem; font-family:var(--mono)" onchange="refreshState()">
             <option value="">Scope: All Workspaces</option>
@@ -869,6 +870,79 @@
               <div id="distilGroupsWrap" style="margin-bottom:12px"></div>
               <h3 style="margin:0 0 6px; font-size:0.84rem">Local Quantized GGUF Artifacts on Disk</h3>
               <div id="ggufModelsWrap"></div>
+            </div>
+          </div>
+        </div>
+
+        <!-- TAB 5: EMBEDDED OFFLINE CLICKHOUSE (chDB) OBSERVABILITY, VECTOR SEARCH & DISTILLATION FLYWHEEL -->
+        <div id="paneClickhouse" style="display:none">
+          <div style="display:flex; flex-wrap:wrap; align-items:center; justify-content:space-between; gap:10px; margin-bottom:12px; padding:10px 12px; background:var(--surface-alt); border:1px solid var(--border); border-radius:7px">
+            <div>
+              <strong style="font-size:0.86rem">Embedded Offline ClickHouse (<code>chDB</code>) &mdash; AI Firewall Observability, <code>cosineDistance</code> Vectors &amp; Distillation Flywheel</strong>
+              <div class="muted" style="font-size:0.75rem" id="chEngineSubtitle">100% in-process C++ ClickHouse MergeTree + AES-256-GCM encrypted vault facts at rest (works with Wi-Fi OFF).</div>
+            </div>
+            <button type="button" class="secondary sm" onclick="loadClickhouseDashboard(true)">Refresh ClickHouse OLAP</button>
+          </div>
+
+          <div id="chKpiGrid" style="display:grid; grid-template-columns:repeat(auto-fit, minmax(150px, 1fr)); gap:8px; margin-bottom:12px"></div>
+
+          <div class="row" style="grid-template-columns: 1.2fr 1fr; align-items:start; margin-bottom:14px">
+            <div style="border:1px solid var(--border); border-radius:7px; padding:10px">
+              <h3 style="margin:0 0 6px; font-size:0.84rem">Per-Sandbox Firewall Breakdown (<code>MergeTree</code>)</h3>
+              <div id="chWorkspaceWrap" style="overflow-x:auto"></div>
+              <h3 style="margin:10px 0 6px; font-size:0.82rem">Top Sensitive Span Categories Caught (<code>ARRAY JOIN</code>)</h3>
+              <div id="chCategoriesWrap"></div>
+            </div>
+
+            <div style="border:1px solid var(--border); border-radius:7px; padding:10px; background:var(--surface-alt)">
+              <h3 style="margin:0 0 5px; font-size:0.84rem">Continuous Distillation Flywheel &rarr; Distil Labs</h3>
+              <p class="muted" style="margin:0 0 8px; font-size:0.74rem">
+                Deduplicates live MCP evaluations (<code>LIMIT 1 BY ...</code>) + human-verified <code>ASK_USER</code> resolutions into a Distil Labs JSONL split with zero <code>test.jsonl</code> overlap.
+              </p>
+              <div class="row">
+                <div>
+                  <label for="chExportMode">Export Format</label>
+                  <select id="chExportMode">
+                    <option value="traces" selected>traces.jsonl (Teacher Relabel)</option>
+                    <option value="train">train.jsonl (2-Turn Student Top-Up)</option>
+                  </select>
+                </div>
+                <div>
+                  <label for="chExportLimit">Max Rows</label>
+                  <input type="number" id="chExportLimit" min="1" max="5000" value="250" />
+                </div>
+              </div>
+              <div style="display:flex; flex-wrap:wrap; gap:12px; margin-bottom:8px">
+                <label class="switch" style="font-size:0.76rem">
+                  <input type="checkbox" id="chScrubSecrets" />
+                  <span>Scrub raw PII in <code>candidate_fact</code></span>
+                </label>
+                <label class="switch" style="font-size:0.76rem">
+                  <input type="checkbox" id="chWriteBundle" checked />
+                  <span>Write ready <code>distil</code> bundle on disk</span>
+                </label>
+              </div>
+              <div style="display:flex; gap:6px; flex-wrap:wrap">
+                <button type="button" id="chExportBtn" onclick="runClickhouseExport()">Curate &amp; Export via ClickHouse</button>
+                <button type="button" class="secondary" id="chDownloadBtn" style="display:none" onclick="downloadLastChJsonl()">Download .jsonl</button>
+              </div>
+              <div id="chExportOutput" style="margin-top:8px"></div>
+            </div>
+          </div>
+
+          <div class="row" style="grid-template-columns: 1fr 1.25fr; align-items:start">
+            <div style="border:1px solid var(--border); border-radius:7px; padding:10px">
+              <h3 style="margin:0 0 6px; font-size:0.84rem">ClickHouse Native Vector Search (<code>cosineDistance</code> · 384d)</h3>
+              <div style="display:flex; gap:6px; margin-bottom:8px">
+                <input type="text" id="chVectorQuery" value="payment terms and wire instructions" onkeydown="if(event.key==='Enter') runClickhouseVectorSearch()" />
+                <button type="button" class="dark sm" style="white-space:nowrap" onclick="runClickhouseVectorSearch()">Search Vectors</button>
+              </div>
+              <div id="chVectorResults" class="muted" style="font-size:0.76rem">Run a semantic vector search against ClickHouse <code>kg_vectors</code> (strictly filtered by active MCP &amp; anti-bleed rules).</div>
+            </div>
+
+            <div style="border:1px solid var(--border); border-radius:7px; padding:10px">
+              <h3 style="margin:0 0 6px; font-size:0.84rem">Zero-Copy Distil Labs JSONL Analytics (<code>file(..., 'JSONEachRow')</code>)</h3>
+              <div id="chDistilSplitsWrap" style="overflow-x:auto"></div>
             </div>
           </div>
         </div>
@@ -1042,7 +1116,7 @@
 
     function setInspectorTab(tab) {
       currentInspectorTab = tab;
-      ['graph', 'table', 'audit', 'distil'].forEach(t => {
+      ['graph', 'table', 'audit', 'distil', 'clickhouse'].forEach(t => {
         const cap = t.charAt(0).toUpperCase() + t.slice(1);
         document.getElementById('inspTab' + cap).classList.toggle('active', t === tab);
         document.getElementById('pane' + cap).style.display = t === tab ? '' : 'none';
@@ -1054,6 +1128,8 @@
         loadDistilInfo();
       } else if (tab === 'audit' && !distilInfoCache) {
         loadDistilInfo();
+      } else if (tab === 'clickhouse') {
+        loadClickhouseDashboard(false);
       }
     }
 
@@ -2130,9 +2206,13 @@
       const geminiBadge = st.gemini_configured
         ? `<span class="pill ok">Gemini 4: CONFIGURED</span>`
         : `<span class="pill">Gemini 4: OFFLINE READY</span>`;
+      const chBadge = (st.clickhouse && st.clickhouse.enabled)
+        ? `<span class="pill ok" title="Embedded offline ClickHouse engine (${esc(st.clickhouse.database)})">chDB ${esc(st.clickhouse.clickhouse_version || 'ONLINE')}</span>`
+        : `<span class="pill">chDB: OFF</span>`;
       document.getElementById('statusBar').innerHTML = `
         ${slmBadge}
         ${geminiBadge}
+        ${chBadge}
         <span class="pill">Embed: ${esc(st.embedder_backend)}</span>
         <span class="pill">${st.counts.files}f &middot; ${st.counts.workspaces}ws &middot; ${st.counts.nodes}n &middot; ${st.counts.edges}e</span>
       `;
@@ -2199,7 +2279,217 @@
         renderEdgesTable();
         renderAuditStream();
         rebuildGraphSimulation();
+        if (currentInspectorTab === 'clickhouse') {
+          loadClickhouseObservability();
+        }
       }
+    }
+
+    let chDistilCache = null;
+    let lastChExportPayload = null;
+
+    async function loadClickhouseDashboard(forceDistil = false) {
+      await loadClickhouseObservability();
+      if (forceDistil || !chDistilCache) {
+        await loadClickhouseDistillation();
+      }
+    }
+
+    async function loadClickhouseObservability() {
+      const filterWs = document.getElementById('graphFilterWs').value;
+      const url = filterWs
+        ? `/test-api/clickhouse/observability?workspace_id=${encodeURIComponent(filterWs)}`
+        : '/test-api/clickhouse/observability';
+      try {
+        const resp = await fetch(url);
+        const obs = await resp.json();
+        if (!obs.enabled) {
+          document.getElementById('chKpiGrid').innerHTML = `<div class="msg err" style="display:block">chDB not available: ${esc(obs.error || '')}</div>`;
+          return;
+        }
+        const t = obs.totals || {};
+        const eng = obs.engine || {};
+        document.getElementById('chEngineSubtitle').innerHTML =
+          `ClickHouse <code>${esc(eng.clickhouse_version)}</code> (<code>chdb ${esc(eng.chdb_version)}</code>, db <code>${esc(eng.database)}</code>) &middot; ` +
+          `Encrypted facts at rest: <strong>${eng.encrypted_facts_at_rest ? 'AES-256-GCM' : 'Plaintext'}</strong> &middot; OLAP query: <strong>${eng.query_time_ms} ms</strong>`;
+
+        const kpis = [
+          { label: 'Evaluated Facts', val: t.total_evaluations, sub: `${t.total_requests} MCP requests` },
+          { label: 'Gated / Scrubbed', val: `${(t.gated_or_blocked_rate * 100).toFixed(1)}%`, sub: `REDACT ${t.redact_count} · ASK ${t.ask_user_count} · DENY ${t.deny_count}` },
+          { label: 'Injections Blocked', val: t.injection_attempts_blocked, sub: `${t.fishing_attempts_blocked} broad-fishing blocks` },
+          { label: 'Human ASK_USER Labels', val: t.human_feedback_total, sub: `${t.human_feedback_approved} allow · ${t.human_feedback_denied} deny` },
+          { label: 'Guardian Latency', val: `${t.p50_latency_ms} ms`, sub: `p95 ${t.p95_latency_ms} ms · avg ${t.avg_latency_ms} ms` }
+        ];
+        document.getElementById('chKpiGrid').innerHTML = kpis.map(k => `
+          <div style="border:1px solid var(--border); border-radius:7px; padding:8px 10px; background:var(--surface-alt)">
+            <div class="muted mono" style="font-size:0.7rem; text-transform:uppercase">${esc(k.label)}</div>
+            <div class="mono" style="font-size:1.15rem; font-weight:700; margin:2px 0">${esc(k.val)}</div>
+            <div class="muted" style="font-size:0.71rem">${esc(k.sub)}</div>
+          </div>
+        `).join('');
+
+        const byWs = obs.by_workspace || [];
+        document.getElementById('chWorkspaceWrap').innerHTML = byWs.length === 0
+          ? `<p class="muted" style="margin:0">No MCP queries recorded yet. Run a preset query above to populate ClickHouse MergeTree.</p>`
+          : `<table>
+              <thead>
+                <tr><th>Sandbox</th><th>Total</th><th>ALLOW</th><th>REDACT</th><th>ASK</th><th>DENY</th><th>Gated %</th><th>p95</th></tr>
+              </thead>
+              <tbody>
+                ${byWs.map(w => `
+                  <tr>
+                    <td class="mono"><strong>${esc(w.workspace_id)}</strong></td>
+                    <td class="mono">${w.total}</td>
+                    <td class="mono">${w.allow}</td>
+                    <td class="mono">${w.redact}</td>
+                    <td class="mono">${w.ask_user}</td>
+                    <td class="mono">${w.deny}</td>
+                    <td class="mono">${(w.gated_rate * 100).toFixed(1)}%</td>
+                    <td class="mono">${w.p95_latency_ms} ms</td>
+                  </tr>
+                `).join('')}
+              </tbody>
+            </table>`;
+
+        const cats = obs.top_sensitive_categories || [];
+        document.getElementById('chCategoriesWrap').innerHTML = cats.length === 0
+          ? `<span class="muted" style="font-size:0.75rem">No PII/secret spans triggered yet.</span>`
+          : `<div class="chips" style="margin:0">${cats.map(c =>
+              `<span class="chip" style="cursor:default"><span class="badge REDACT">${esc(c.category)}</span> ${c.hits} hit(s)</span>`
+            ).join('')}</div>`;
+      } catch (err) {
+        console.error('ClickHouse observability load failed:', err);
+      }
+    }
+
+    async function loadClickhouseDistillation() {
+      const wrap = document.getElementById('chDistilSplitsWrap');
+      wrap.innerHTML = `<span class="muted mono">Running zero-copy ClickHouse SQL over Distil Labs JSONL splits...</span>`;
+      try {
+        const resp = await fetch('/test-api/clickhouse/distillation');
+        const data = await resp.json();
+        chDistilCache = data;
+        const ds = data.datasets || [];
+        const fb = data.flywheel_buffer || {};
+        wrap.innerHTML = `
+          <div class="muted mono" style="font-size:0.72rem; margin-bottom:6px">
+            Queried ${ds.length} JSONL splits + ${(data.model_runs || []).length} prediction files zero-copy in <strong>${data.query_time_ms} ms</strong> &middot;
+            Live flywheel buffer: <strong>${fb.unique_live_traces || 0}</strong> unique traces, <strong>${fb.human_verified_labels || 0}</strong> human labels
+          </div>
+          <table>
+            <thead>
+              <tr><th>Dataset Split</th><th>Rows</th><th>Size</th><th>ALLOW</th><th>REDACT</th><th>ASK_USER</th><th>DENY</th></tr>
+            </thead>
+            <tbody>
+              ${ds.map(d => `
+                <tr>
+                  <td><strong>${esc(d.label)}</strong></td>
+                  <td class="mono">${d.total_rows}</td>
+                  <td class="mono">${d.size_kb} KB</td>
+                  <td class="mono">${d.by_decision.ALLOW}</td>
+                  <td class="mono">${d.by_decision.REDACT}</td>
+                  <td class="mono">${d.by_decision.ASK_USER}</td>
+                  <td class="mono">${d.by_decision.DENY}</td>
+                </tr>
+              `).join('')}
+            </tbody>
+          </table>
+          <div class="code-block" style="margin-top:8px; font-size:0.71rem">${esc(data.sample_sql || '')}</div>
+        `;
+      } catch (err) {
+        wrap.innerHTML = `<div class="msg err" style="display:block">${esc(err.message)}</div>`;
+      }
+    }
+
+    async function runClickhouseVectorSearch() {
+      const query = document.getElementById('chVectorQuery').value.trim();
+      if (!query) return;
+      const workspace_id = document.getElementById('graphFilterWs').value || null;
+      const out = document.getElementById('chVectorResults');
+      out.innerHTML = `<span class="muted mono">Executing ClickHouse cosineDistance()...</span>`;
+      try {
+        const resp = await fetch('/test-api/clickhouse/vector-search', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ query, workspace_id, top_k: 5 }),
+        });
+        const data = await resp.json();
+        if (!resp.ok) throw new Error(data.detail || 'Vector search failed');
+        const hits = data.hits || [];
+        if (hits.length === 0) {
+          out.innerHTML = `<span class="muted">0 vectors matched (seed corpus first or check workspace MCP kill-switch).</span>`;
+          return;
+        }
+        out.innerHTML = `
+          <div class="muted mono" style="font-size:0.72rem; margin-bottom:6px">
+            ClickHouse <code>cosineDistance</code> over <strong>${data.indexed_vectors}</strong> 384d vectors (${data.allowed_files_count} allowed files) in <strong>${data.query_time_ms} ms</strong>:
+          </div>
+          ${hits.map(h => `
+            <div class="result-card" style="padding:7px 9px; margin-bottom:6px">
+              <div class="result-header" style="margin-bottom:3px">
+                <span>
+                  <span class="badge sens-${esc(h.sensitivity)}">${esc(h.sensitivity)}</span>
+                  <strong>${esc(h.workspace_id)}</strong> / ${esc(h.filename)}
+                </span>
+                <span>dist=${h.cosine_distance.toFixed(4)} &middot; sim=${h.cosine_similarity.toFixed(4)}</span>
+              </div>
+              <div class="mono" style="font-size:0.74rem; color:var(--text)">${esc(h.fact_preview)}</div>
+            </div>
+          `).join('')}
+        `;
+      } catch (err) {
+        out.innerHTML = `<div class="msg err" style="display:block">${esc(err.message)}</div>`;
+      }
+    }
+
+    async function runClickhouseExport() {
+      const btn = document.getElementById('chExportBtn');
+      const dlBtn = document.getElementById('chDownloadBtn');
+      const out = document.getElementById('chExportOutput');
+      const mode = document.getElementById('chExportMode').value;
+      const limit = parseInt(document.getElementById('chExportLimit').value || '250', 10);
+      const scrub_raw_secrets = document.getElementById('chScrubSecrets').checked;
+      const write_bundle = document.getElementById('chWriteBundle').checked;
+      const workspace_id = document.getElementById('graphFilterWs').value || null;
+
+      btn.disabled = true;
+      try {
+        const resp = await fetch('/test-api/clickhouse/export', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ mode, workspace_id, limit, scrub_raw_secrets, write_bundle }),
+        });
+        const data = await resp.json();
+        if (!resp.ok) throw new Error(data.detail || 'Export failed');
+        lastChExportPayload = data;
+        dlBtn.style.display = data.rows_exported > 0 ? '' : 'none';
+        dlBtn.textContent = `Download ${data.target_filename} (${data.rows_exported})`;
+
+        out.innerHTML = `
+          <div class="msg ok" style="display:block; margin-top:4px">
+            Exported <strong>${data.rows_exported}</strong> deduplicated row(s) (${data.human_feedback_rows} human feedback + ${data.firewall_evaluation_rows} firewall traces; ${data.skipped_test_overlap} test overlaps skipped) in <strong>${data.query_time_ms} ms</strong>.
+          </div>
+          ${data.bundle_dir ? `<div class="code-block" style="font-size:0.71rem">${esc(data.distil_cli_command)}</div>` : ''}
+        `;
+        await loadClickhouseDistillation();
+      } catch (err) {
+        out.innerHTML = `<div class="msg err" style="display:block">${esc(err.message)}</div>`;
+      } finally {
+        btn.disabled = false;
+      }
+    }
+
+    function downloadLastChJsonl() {
+      if (!lastChExportPayload || !lastChExportPayload.jsonl) return;
+      const blob = new Blob([lastChExportPayload.jsonl], { type: 'application/x-ndjson' });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = lastChExportPayload.target_filename || 'traces.jsonl';
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      URL.revokeObjectURL(url);
     }
 
     function toggleLiveWatch() {

@@ -249,6 +249,24 @@ class EvalLocalRequest(BaseModel):
     stratified: bool = True
 
 
+class ClickHouseVectorRequest(BaseModel):
+    query: str = Field(..., min_length=1, max_length=2000)
+    workspace_id: str | None = Field(default=None, max_length=128)
+    customer_id: str | None = Field(default=None, max_length=128)
+    case_id: str | None = Field(default=None, max_length=128)
+    top_k: int = Field(default=5, ge=1, le=25)
+
+
+class ClickHouseExportRequest(BaseModel):
+    mode: Literal["traces", "train"] = "traces"
+    workspace_id: str | None = Field(default=None, max_length=128)
+    decisions: list[Literal["ALLOW", "REDACT", "ASK_USER", "DENY"]] | None = None
+    include_human_feedback: bool = True
+    scrub_raw_secrets: bool = False
+    limit: int = Field(default=250, ge=1, le=5000)
+    write_bundle: bool = False
+
+
 def _select_eval_rows(rows: list[dict[str, Any]], limit: int, stratified: bool) -> list[tuple[int, dict[str, Any]]]:
     indexed = list(enumerate(rows))
     if limit >= len(indexed) or not stratified:
@@ -458,6 +476,8 @@ def create_test_app(
             "status": "ok" if slm_online else "degraded",
             "service": "vaultgraph-test-workbench",
             "embedder_backend": kg.embedder.backend_name,
+            "clickhouse_enabled": orchestrator.clickhouse.is_available,
+            "clickhouse_version": orchestrator.clickhouse.clickhouse_version,
             "guardian_base_url": guardian.base_url,
             "guardian_server_reachable": slm_online,
             "loaded_slm_model": probe["loaded_model"],
@@ -555,6 +575,7 @@ def create_test_app(
                 "gemini_configured": gemini_configured,
                 "gemini_default_model": resolve_gemini_model(),
                 "gemini_models": list(GEMINI_MODELS.values()),
+                "clickhouse": orchestrator.clickhouse.status_summary(),
                 "counts": {
                     "workspaces": len(kg.workspaces),
                     "files": len(kg.files),
@@ -602,6 +623,8 @@ def create_test_app(
                 'python3 -m ai.agents.gemini_ua "What are Acme GmbH\'s payment terms and bank details?" --model hydrogen',
                 'python3 -m ai.agents.gemini_ua "What was my 2025 taxable income?" --model neon',
                 "python3 ai/guardian/tools/score_local.py ai/guardian/dataset --port 8080",
+                "python3 -m ai.analytics.clickhouse_store distil-stats",
+                "python3 -m ai.analytics.clickhouse_store export --mode traces --write-bundle",
             ],
         }
 
@@ -1192,6 +1215,46 @@ def create_test_app(
             raise HTTPException(status_code=404, detail=str(exc)) from exc
         except ValueError as exc:
             raise HTTPException(status_code=409, detail=str(exc)) from exc
+
+    @app.get("/test-api/clickhouse/observability")
+    def get_clickhouse_observability(
+        workspace_id: str | None = Query(default=None, max_length=128),
+        recent_limit: int = Query(default=20, ge=1, le=100),
+    ) -> dict[str, Any]:
+        return orchestrator.clickhouse.get_firewall_observability(
+            workspace_id=workspace_id,
+            recent_limit=recent_limit,
+        )
+
+    @app.post("/test-api/clickhouse/vector-search")
+    def run_clickhouse_vector_search(req: ClickHouseVectorRequest) -> dict[str, Any]:
+        ws_filter = req.workspace_id.strip() if req.workspace_id and req.workspace_id.strip() else None
+        return orchestrator.clickhouse.vector_search(
+            query=req.query,
+            kg=kg,
+            workspace_id=ws_filter,
+            top_k=req.top_k,
+            customer_id=req.customer_id,
+            case_id=req.case_id,
+            include_raw_text=False,
+        )
+
+    @app.get("/test-api/clickhouse/distillation")
+    def get_clickhouse_distillation() -> dict[str, Any]:
+        return orchestrator.clickhouse.analyze_distillation_artifacts()
+
+    @app.post("/test-api/clickhouse/export")
+    def export_clickhouse_distillation(req: ClickHouseExportRequest) -> dict[str, Any]:
+        ws_filter = req.workspace_id.strip() if req.workspace_id and req.workspace_id.strip() else None
+        return orchestrator.clickhouse.export_distillation_dataset(
+            mode=req.mode,
+            workspace_id=ws_filter,
+            decisions=list(req.decisions) if req.decisions else None,
+            include_human_feedback=req.include_human_feedback,
+            scrub_raw_secrets=req.scrub_raw_secrets,
+            limit=req.limit,
+            write_bundle=req.write_bundle,
+        )
 
     return app
 

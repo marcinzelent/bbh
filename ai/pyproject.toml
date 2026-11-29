@@ -32,9 +32,13 @@ distil-local = [
 dev = [
     "pytest>=8.3.0",
 ]
+clickhouse = [
+    "chdb>=4.0.0",
+]
 
 [project.scripts]
 vaultgraph-gemini-ua = "ai.agents.gemini_ua:main"
+vaultgraph-clickhouse = "ai.analytics.clickhouse_store:main"
 
 [tool.pytest.ini_options]
 pythonpath = [".."]
