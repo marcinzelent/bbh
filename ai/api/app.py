@@ -1,13 +1,19 @@
 """FastAPI HTTP service for VaultGraph AI, Knowledge Graph & Guardian (`:8001`).
 
 Implements all internal service contracts defined in ARCHITECTURE.md Section 5:
-  - POST   /ai/ingest                  (admin auth required)
-  - PATCH  /ai/files/{file_id}         (admin auth required)
+  - POST   /ai/ingest                  (admin auth required; supports VAULT_ONLY, customer_id, case_id)
+  - PATCH  /ai/files/{file_id}         (admin auth required; dynamic sensitivity & customer/case scoping)
   - DELETE /ai/files/{file_id}         (admin auth required)
-  - GET    /ai/graph                   (admin auth required)
-  - POST   /ai/query                   (public/MCP safe; strips approval_id unless admin-authenticated)
-  - GET    /ai/audit-events            (admin auth required)
-  - POST   /ai/approvals/{approval_id} (admin auth required)
+  - GET    /ai/workspaces              (admin full view or user-scoped mcp_only view)
+  - PATCH  /ai/workspaces/{id}         (admin auth required; privacy_mode, redact_categories, pseudonyms, scope)
+  - GET    /ai/users                   (admin auth required)
+  - POST   /ai/users                   (admin auth required; issues per-user MCP token + sandbox/customer ACLs)
+  - PATCH  /ai/users/{user_id}         (admin auth required)
+  - DELETE /ai/users/{user_id}         (admin auth required)
+  - GET    /ai/graph                   (admin auth required; filterable by workspace_id, customer_id, case_id)
+  - POST   /ai/query                   (enforces user ACLs, customer/case scope, VAULT_ONLY, and policies)
+  - GET    /ai/audit-events            (admin auth required; persisted in encrypted SQLite)
+  - POST   /ai/approvals/{approval_id} (admin auth required; persisted in encrypted SQLite)
 """
 from __future__ import annotations
 
@@ -15,7 +21,7 @@ import logging
 import os
 import secrets
 from pathlib import Path
-from typing import Literal
+from typing import Any, Literal
 
 from fastapi import Depends, FastAPI, HTTPException, Query, Request
 from fastapi.middleware.cors import CORSMiddleware
@@ -32,8 +38,8 @@ from ai.agents.gemini_ua import (
     resolve_gemini_api_key,
     resolve_gemini_model,
 )
-from ai.guardian.client import GuardianClient, SensitivityType
-from ai.kg.store import KnowledgeGraphStore
+from ai.guardian.client import GuardianClient, PrivacyModeType, SensitivityType
+from ai.kg.store import KnowledgeGraphStore, UserRecord, UserRoleType, default_storage_path
 from ai.mcp_server.server import VaultGraphMCPDispatcher
 from ai.orchestrator.pipeline import OrchestratorPipeline
 
@@ -46,6 +52,8 @@ class IngestRequest(BaseModel):
     filename: str = Field(..., min_length=1, max_length=255)
     sensitivity: SensitivityType = "INTERNAL"
     mcp_enabled: bool = True
+    customer_id: str | None = Field(default=None, max_length=128)
+    case_id: str | None = Field(default=None, max_length=128)
     file_path: str | None = Field(
         default=None,
         description="Absolute/relative path inside VAULTGRAPH_VAULT_ROOT. Omit if passing inline `content`.",
@@ -60,18 +68,53 @@ class FilePatchRequest(BaseModel):
     workspace_id: str | None = Field(default=None, min_length=1, max_length=128)
     sensitivity: SensitivityType | None = None
     mcp_enabled: bool | None = None
+    customer_id: str | None = Field(default=None, max_length=128)
+    clear_customer_id: bool = False
+    case_id: str | None = Field(default=None, max_length=128)
+    clear_case_id: bool = False
 
 
 class WorkspacePatchRequest(BaseModel):
     default_sensitivity: SensitivityType | None = None
     mcp_enabled: bool | None = None
     description: str | None = Field(default=None, max_length=500)
+    privacy_mode: PrivacyModeType | None = None
+    redact_categories: list[str] | None = None
+    use_pseudonyms: bool | None = None
+    require_customer_scope: bool | None = None
+
+
+class UserUpsertRequest(BaseModel):
+    user_id: str = Field(..., min_length=1, max_length=128)
+    display_name: str = Field(default="", max_length=200)
+    role: UserRoleType = "member"
+    allowed_workspaces: list[str] = Field(default_factory=lambda: ["*"])
+    allowed_customers: list[str] = Field(default_factory=lambda: ["*"])
+    active: bool = True
+    api_key: str | None = Field(default=None, min_length=8, max_length=256)
+
+
+class UserPatchRequest(BaseModel):
+    display_name: str | None = Field(default=None, max_length=200)
+    role: UserRoleType | None = None
+    allowed_workspaces: list[str] | None = None
+    allowed_customers: list[str] | None = None
+    active: bool | None = None
+    rotate_api_key: bool = False
 
 
 class QueryRequest(BaseModel):
     query: str = Field(..., min_length=1, max_length=2000)
     stated_reason: str = Field(..., min_length=1, max_length=2000)
     workspace_id: str | None = Field(default=None, max_length=128)
+    customer_id: str | None = Field(default=None, max_length=128)
+    case_id: str | None = Field(default=None, max_length=128)
+    session_id: str | None = Field(default=None, max_length=128)
+    user_id: str | None = Field(
+        default=None,
+        max_length=128,
+        description="Optional user_id forwarded by an admin-authenticated App Backend.",
+    )
     top_k: int = Field(default=5, ge=1, le=20)
     agent_client: str = Field(default="offline-ua-simulator", max_length=128)
 
@@ -89,7 +132,7 @@ class GeminiAgentRequest(BaseModel):
     fallback_to_offline: bool = True
 
 
-def _extract_token(request: Request) -> str:
+def _extract_admin_candidate(request: Request) -> str:
     header_tok = request.headers.get("X-VaultGraph-Token", "").strip()
     if header_tok:
         return header_tok
@@ -99,14 +142,41 @@ def _extract_token(request: Request) -> str:
     return ""
 
 
+def _extract_user_token(request: Request, admin_token: str) -> str:
+    user_hdr = request.headers.get("X-VaultGraph-User-Token", "").strip()
+    if user_hdr:
+        return user_hdr
+    auth = request.headers.get("Authorization", "").strip()
+    if auth.lower().startswith("bearer "):
+        bearer = auth[7:].strip()
+        if bearer and not secrets.compare_digest(bearer, admin_token):
+            return bearer
+    return ""
+
+
+def _serialize_workspace(ws: Any) -> dict[str, Any]:
+    return {
+        "workspace_id": ws.workspace_id,
+        "description": ws.description,
+        "default_sensitivity": ws.default_sensitivity,
+        "mcp_enabled": ws.mcp_enabled,
+        "privacy_mode": ws.privacy_mode,
+        "redact_categories": list(ws.redact_categories),
+        "use_pseudonyms": ws.use_pseudonyms,
+        "require_customer_scope": ws.require_customer_scope,
+    }
+
+
 def create_app(
     kg_store: KnowledgeGraphStore | None = None,
     guardian_client: GuardianClient | None = None,
     orchestrator: OrchestratorPipeline | None = None,
     admin_token: str | None = None,
     gemini_client: GeminiRESTClient | None = None,
+    *,
+    require_user_auth: bool | None = None,
 ) -> FastAPI:
-    kg_path = Path(os.getenv("VAULTGRAPH_KG_PATH", "./data/kg_state.json"))
+    kg_path = default_storage_path()
     vault_root_env = (os.getenv("VAULTGRAPH_VAULT_ROOT") or "").strip()
     allowed_root = Path(vault_root_env).resolve() if vault_root_env else None
 
@@ -114,14 +184,23 @@ def create_app(
     token_auto_generated = not bool(configured_token)
     effective_admin_token = configured_token or secrets.token_urlsafe(32)
 
+    effective_require_user_auth = (
+        require_user_auth
+        if require_user_auth is not None
+        else os.getenv("VAULTGRAPH_REQUIRE_USER_AUTH", "").strip().lower() in {"1", "true", "yes", "on"}
+    )
+
     kg = kg_store or KnowledgeGraphStore(storage_path=kg_path, allowed_vault_root=allowed_root)
     guardian = guardian_client or GuardianClient()
     orc = orchestrator or OrchestratorPipeline(kg=kg, guardian=guardian)
 
     app = FastAPI(
         title="VaultGraph AI & Knowledge Graph Service",
-        version="0.1.0",
-        description="100% local Knowledge Graph ingestion, hybrid retrieval, and Distil Labs Guardian gatekeeping.",
+        version="0.2.0",
+        description=(
+            "100% local Knowledge Graph ingestion, hybrid retrieval, Distil Labs Guardian gatekeeping, "
+            "per-sandbox anonymization policies, customer/case isolation, and encrypted SQLite storage."
+        ),
     )
 
     # Restrict CORS to local UI origins only
@@ -138,10 +217,11 @@ def create_app(
     app.state.orchestrator = orc
     app.state.admin_token = effective_admin_token
     app.state.admin_token_auto_generated = token_auto_generated
+    app.state.require_user_auth = effective_require_user_auth
     recent_approved_hints: dict[str, list[dict[str, str]]] = {}
 
     def is_admin(request: Request) -> bool:
-        candidate = _extract_token(request)
+        candidate = _extract_admin_candidate(request)
         return bool(candidate) and secrets.compare_digest(candidate, app.state.admin_token)
 
     def require_admin(request: Request) -> None:
@@ -151,6 +231,40 @@ def create_app(
                 detail="Admin authentication required (pass X-VaultGraph-Token or Authorization: Bearer <token>).",
                 headers={"WWW-Authenticate": "Bearer"},
             )
+
+    def resolve_request_user(request: Request, *, claimed_user_id: str | None = None) -> UserRecord | None:
+        user_tok = _extract_user_token(request, app.state.admin_token)
+        if user_tok:
+            user = kg.authenticate_user_token(user_tok)
+            if user is None:
+                raise HTTPException(
+                    status_code=401,
+                    detail="Invalid or inactive user token.",
+                    headers={"WWW-Authenticate": "Bearer"},
+                )
+            if claimed_user_id and claimed_user_id.strip() != user.user_id:
+                raise HTTPException(status_code=403, detail="Token user_id does not match claimed user_id.")
+            return user
+
+        if claimed_user_id and claimed_user_id.strip():
+            if not is_admin(request):
+                raise HTTPException(
+                    status_code=401,
+                    detail="Claiming `user_id` without a user bearer token requires admin App Backend authentication.",
+                    headers={"WWW-Authenticate": "Bearer"},
+                )
+            user = kg.get_user(claimed_user_id)
+            if user is None or not user.active:
+                raise HTTPException(status_code=403, detail=f"Unknown or inactive user_id: {claimed_user_id}")
+            return user
+
+        if app.state.require_user_auth and not is_admin(request):
+            raise HTTPException(
+                status_code=401,
+                detail="User authentication required (pass X-VaultGraph-User-Token or Authorization: Bearer <user_key>).",
+                headers={"WWW-Authenticate": "Bearer"},
+            )
+        return None
 
     @app.get("/health")
     def health() -> dict:
@@ -170,50 +284,94 @@ def create_app(
         return {
             "status": "ok" if (slm_reachable and guardian.fallback_mode == "deny") else "degraded",
             "embedder_backend": kg.embedder.backend_name,
+            "storage_backend": kg.storage_backend_name,
+            "encrypted_at_rest": kg.is_encrypted_at_rest,
             "guardian_base_url": guardian.base_url,
             "guardian_server_reachable": slm_reachable,
             "guardian_fallback_mode": guardian.fallback_mode,
             "vault_root_configured": kg.allowed_vault_root is not None,
             "admin_auth_enabled": True,
+            "user_auth_required": app.state.require_user_auth,
             "warnings": warnings,
             "workspaces_count": len(kg.workspaces),
             "files_count": len(kg.files),
             "nodes_count": len(kg.nodes),
             "edges_count": len(kg.edges),
             "chunks_count": len(kg.chunks),
+            "users_count": len(kg.users),
         }
 
     @app.get("/ai/workspaces")
     def list_workspaces(request: Request, mcp_only: bool = Query(default=False)) -> dict:
         if mcp_only:
-            return {"workspaces": kg.list_mcp_workspaces()}
+            user = resolve_request_user(request)
+            return {"workspaces": kg.list_mcp_workspaces(user=user)}
         require_admin(request)
-        return {
-            "workspaces": [
-                {
-                    "workspace_id": ws.workspace_id,
-                    "description": ws.description,
-                    "default_sensitivity": ws.default_sensitivity,
-                    "mcp_enabled": ws.mcp_enabled,
-                }
-                for ws in kg.workspaces.values()
-            ]
-        }
+        return {"workspaces": [_serialize_workspace(ws) for ws in kg.workspaces.values()]}
 
     @app.patch("/ai/workspaces/{workspace_id}", dependencies=[Depends(require_admin)])
     def update_workspace(workspace_id: str, req: WorkspacePatchRequest) -> dict:
-        ws = kg.set_workspace_policy(
-            workspace_id=workspace_id,
-            default_sensitivity=req.default_sensitivity,
-            mcp_enabled=req.mcp_enabled,
-            description=req.description,
+        try:
+            ws = kg.set_workspace_policy(
+                workspace_id=workspace_id,
+                default_sensitivity=req.default_sensitivity,
+                mcp_enabled=req.mcp_enabled,
+                description=req.description,
+                privacy_mode=req.privacy_mode,
+                redact_categories=req.redact_categories,
+                use_pseudonyms=req.use_pseudonyms,
+                require_customer_scope=req.require_customer_scope,
+            )
+            return _serialize_workspace(ws)
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+    @app.get("/ai/users", dependencies=[Depends(require_admin)])
+    def list_users() -> dict:
+        return {"users": kg.list_users()}
+
+    @app.post("/ai/users", dependencies=[Depends(require_admin)])
+    def create_or_update_user(req: UserUpsertRequest) -> dict:
+        try:
+            user, raw_token = kg.create_or_update_user(
+                user_id=req.user_id,
+                display_name=req.display_name,
+                role=req.role,
+                allowed_workspaces=req.allowed_workspaces,
+                allowed_customers=req.allowed_customers,
+                active=req.active,
+                raw_api_key=req.api_key,
+            )
+            out = user.to_public_dict()
+            if raw_token is not None:
+                out["api_key"] = raw_token
+            return out
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+    @app.patch("/ai/users/{user_id}", dependencies=[Depends(require_admin)])
+    def patch_user(user_id: str, req: UserPatchRequest) -> dict:
+        if kg.get_user(user_id) is None:
+            raise HTTPException(status_code=404, detail=f"User not found: {user_id}")
+        user, raw_token = kg.create_or_update_user(
+            user_id=user_id,
+            display_name=req.display_name,
+            role=req.role,
+            allowed_workspaces=req.allowed_workspaces,
+            allowed_customers=req.allowed_customers,
+            active=req.active,
+            rotate_api_key=req.rotate_api_key,
         )
-        return {
-            "workspace_id": ws.workspace_id,
-            "description": ws.description,
-            "default_sensitivity": ws.default_sensitivity,
-            "mcp_enabled": ws.mcp_enabled,
-        }
+        out = user.to_public_dict()
+        if raw_token is not None:
+            out["api_key"] = raw_token
+        return out
+
+    @app.delete("/ai/users/{user_id}", dependencies=[Depends(require_admin)])
+    def delete_user(user_id: str) -> dict:
+        if not kg.delete_user(user_id):
+            raise HTTPException(status_code=404, detail=f"User not found: {user_id}")
+        return {"status": "deleted", "user_id": user_id}
 
     @app.post("/ai/ingest", dependencies=[Depends(require_admin)])
     def ingest_document(req: IngestRequest) -> dict:
@@ -228,6 +386,8 @@ def create_app(
                     text=req.content,
                     sensitivity=req.sensitivity,
                     mcp_enabled=req.mcp_enabled,
+                    customer_id=req.customer_id,
+                    case_id=req.case_id,
                 )
             assert req.file_path is not None
             return kg.ingest_file(
@@ -237,6 +397,8 @@ def create_app(
                 file_path=Path(req.file_path),
                 sensitivity=req.sensitivity,
                 mcp_enabled=req.mcp_enabled,
+                customer_id=req.customer_id,
+                case_id=req.case_id,
             )
         except PermissionError as exc:
             raise HTTPException(status_code=403, detail=str(exc)) from exc
@@ -253,6 +415,10 @@ def create_app(
                 workspace_id=req.workspace_id,
                 sensitivity=req.sensitivity,
                 mcp_enabled=req.mcp_enabled,
+                customer_id=req.customer_id,
+                clear_customer_id=req.clear_customer_id,
+                case_id=req.case_id,
+                clear_case_id=req.clear_case_id,
             )
             return {
                 "status": "updated",
@@ -260,6 +426,8 @@ def create_app(
                 "workspace_id": rec.workspace_id,
                 "sensitivity": rec.sensitivity,
                 "mcp_enabled": rec.mcp_enabled,
+                "customer_id": rec.customer_id,
+                "case_id": rec.case_id,
             }
         except KeyError as exc:
             raise HTTPException(status_code=404, detail=f"File not found: {file_id}") from exc
@@ -274,30 +442,40 @@ def create_app(
     @app.get("/ai/graph", dependencies=[Depends(require_admin)])
     def get_graph(
         workspace_id: str | None = Query(default=None),
+        customer_id: str | None = Query(default=None),
+        case_id: str | None = Query(default=None),
         include_disabled: bool = Query(default=False),
         include_raw_facts: bool = Query(default=False),
     ) -> dict:
         return kg.get_graph_view(
             workspace_id=workspace_id,
+            customer_id=customer_id,
+            case_id=case_id,
             include_disabled=include_disabled,
             redact_sensitive=not include_raw_facts,
         )
 
     @app.post("/ai/query")
     def query_vault(req: QueryRequest, request: Request) -> dict:
+        user = resolve_request_user(request, claimed_user_id=req.user_id)
         raw = orc.query(
             query=req.query,
             stated_reason=req.stated_reason,
             workspace_id=req.workspace_id,
             top_k=req.top_k,
             agent_client=req.agent_client,
+            customer_id=req.customer_id,
+            case_id=req.case_id,
+            session_id=req.session_id,
+            user=user,
         )
         if is_admin(request):
             return raw
 
-        # Never leak capability `approval_id` or internal file/node provenance to unauthenticated callers
+        # Never leak capability `approval_id` or internal file/node provenance to unauthenticated/UA callers
         return {
             "request_id": raw["request_id"],
+            "session_id": raw.get("session_id"),
             "answer_facts": raw["answer_facts"],
             "pending_approvals": [
                 {

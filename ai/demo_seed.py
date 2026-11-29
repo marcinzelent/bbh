@@ -8,7 +8,7 @@ from __future__ import annotations
 import os
 from pathlib import Path
 
-from ai.kg.store import KnowledgeGraphStore
+from ai.kg.store import KnowledgeGraphStore, default_storage_path
 
 DEMO_DOCUMENTS = [
     {
@@ -66,7 +66,7 @@ DEMO_DOCUMENTS = [
 
 
 def seed_demo_graph(storage_path: Path | None = None) -> KnowledgeGraphStore:
-    target = storage_path or Path(os.getenv("VAULTGRAPH_KG_PATH", "./data/kg_state.json"))
+    target = storage_path or default_storage_path()
     store = KnowledgeGraphStore(storage_path=target)
     for doc in DEMO_DOCUMENTS:
         store.ensure_workspace(

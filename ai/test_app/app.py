@@ -47,10 +47,10 @@ from ai.agents.gemini_ua import (
     resolve_gemini_model,
 )
 from ai.demo_seed import DEMO_DOCUMENTS
-from ai.guardian.client import GuardianClient, GuardianInput, GuardianResult, SensitivityType
+from ai.guardian.client import GuardianClient, GuardianInput, GuardianResult, PrivacyModeType, SensitivityType
 from ai.guardian.tools.score_local import _safe_fact_leaks_secret
 from ai.kg.extractor import SUPPORTED_EXTENSIONS, sanitize_filename
-from ai.kg.store import KnowledgeGraphStore
+from ai.kg.store import KnowledgeGraphStore, default_storage_path
 from ai.mcp_server.server import VaultGraphMCPDispatcher
 from ai.orchestrator.pipeline import OrchestratorPipeline
 
@@ -70,22 +70,27 @@ class SelectableGuardianClient(GuardianClient):
     """GuardianClient wrapper allowing per-request selection between SLM+heuristic, strict SLM, or heuristic."""
 
     def evaluate(self, item: GuardianInput) -> GuardianResult:
+        t0 = time.perf_counter()
+        if item.sensitivity == "VAULT_ONLY" or item.privacy_mode == "never_reveal":
+            return GuardianResult(
+                decision="DENY",
+                safe_fact=None,
+                reason="Hard policy: VAULT_ONLY / never_reveal data can never leave the vault.",
+                latency_ms=round((time.perf_counter() - t0) * 1000.0, 1),
+                model_used="policy-vault-only",
+            )
+        if item.privacy_mode == "allow" and item.sensitivity != "SECRET":
+            return self._evaluate_allow_policy(item, t0)
+
         mode = _active_guardian_mode.get()
         if mode == "heuristic":
-            t0 = time.perf_counter()
-            return self._heuristic_evaluate(item, (time.perf_counter() - t0) * 1000.0)
+            return self._heuristic_evaluate(
+                item,
+                (time.perf_counter() - t0) * 1000.0,
+                pseudonymizer=self.pseudonymizer,
+            )
 
-        user_payload = json.dumps(
-            {
-                "ua_query": item.ua_query,
-                "ua_stated_reason": item.ua_stated_reason,
-                "workspace": item.workspace,
-                "sensitivity": item.sensitivity,
-                "candidate_fact": item.candidate_fact,
-            },
-            ensure_ascii=False,
-        )
-        t0 = time.perf_counter()
+        user_payload, pre_matched = self._prepare_slm_payload(item)
         try:
             resp = self._http.post(
                 f"{self.base_url}/chat/completions",
@@ -112,11 +117,13 @@ class SelectableGuardianClient(GuardianClient):
                 item,
                 elapsed_ms,
                 model_used=f"distil-slm:{self.model_name}",
+                pseudonymizer=self.pseudonymizer,
+                pre_redacted_labels=pre_matched,
             )
         except Exception:
             elapsed_ms = (time.perf_counter() - t0) * 1000.0
             if mode == "auto":
-                return self._heuristic_evaluate(item, elapsed_ms)
+                return self._heuristic_evaluate(item, elapsed_ms, pseudonymizer=self.pseudonymizer)
             return GuardianResult(
                 decision="DENY",
                 safe_fact=None,
@@ -166,6 +173,8 @@ class UploadRequest(BaseModel):
     filename: str = Field(..., min_length=1, max_length=255)
     workspace_id: str = Field(default="general", min_length=1, max_length=128)
     sensitivity: SensitivityType = "INTERNAL"
+    customer_id: str | None = Field(default=None, max_length=128)
+    case_id: str | None = Field(default=None, max_length=128)
     content_b64: str | None = Field(
         default=None,
         description="Base64-encoded raw file bytes (.pdf, .docx, .pptx, .xlsx, .eml, .md, .txt, .csv, .json, .yaml, .log).",
@@ -180,18 +189,29 @@ class FileUpdateRequest(BaseModel):
     workspace_id: str | None = Field(default=None, min_length=1, max_length=128)
     sensitivity: SensitivityType | None = None
     mcp_enabled: bool | None = None
+    customer_id: str | None = Field(default=None, max_length=128)
+    clear_customer_id: bool = False
+    case_id: str | None = Field(default=None, max_length=128)
+    clear_case_id: bool = False
 
 
 class WorkspaceUpdateRequest(BaseModel):
     default_sensitivity: SensitivityType | None = None
     mcp_enabled: bool | None = None
     description: str | None = Field(default=None, max_length=500)
+    privacy_mode: PrivacyModeType | None = None
+    redact_categories: list[str] | None = None
+    use_pseudonyms: bool | None = None
+    require_customer_scope: bool | None = None
 
 
 class TestQueryRequest(BaseModel):
     query: str = Field(..., min_length=1, max_length=2000)
     stated_reason: str = Field(default="Testing Knowledge Graph retrieval", max_length=2000)
     workspace_id: str | None = Field(default=None, max_length=128)
+    customer_id: str | None = Field(default=None, max_length=128)
+    case_id: str | None = Field(default=None, max_length=128)
+    session_id: str | None = Field(default=None, max_length=128)
     top_k: int = Field(default=5, ge=1, le=20)
     use_guardian: bool = True
     guardian_mode: GuardianMode = "auto"
@@ -202,6 +222,9 @@ class MCPProxyQueryRequest(BaseModel):
     query: str = Field(..., min_length=1, max_length=2000)
     stated_reason: str = Field(..., min_length=1, max_length=2000)
     workspace_id: str | None = Field(default=None, max_length=128)
+    customer_id: str | None = Field(default=None, max_length=128)
+    case_id: str | None = Field(default=None, max_length=128)
+    session_id: str | None = Field(default=None, max_length=128)
     top_k: int = Field(default=5, ge=1, le=20)
     agent_client: str = Field(default="mcp-client", max_length=128)
 
@@ -393,7 +416,7 @@ def create_test_app(
     guardian_base_url: str | None = None,
     gemini_client: GeminiRESTClient | None = None,
 ) -> FastAPI:
-    resolved_kg = (storage_path or Path(os.getenv("VAULTGRAPH_KG_PATH", "./data/kg_state.json"))).resolve()
+    resolved_kg = (storage_path or default_storage_path()).resolve()
     resolved_vault = (vault_root or Path(os.getenv("VAULTGRAPH_VAULT_ROOT", "./data/vault"))).resolve()
     resolved_vault.mkdir(parents=True, exist_ok=True)
     resolved_timeout = float(os.getenv("GUARDIAN_TIMEOUT_SECONDS", "20.0"))
@@ -462,6 +485,9 @@ def create_test_app(
                 workspace_id=req.workspace_id,
                 top_k=req.top_k,
                 agent_client=req.agent_client,
+                customer_id=req.customer_id,
+                case_id=req.case_id,
+                session_id=req.session_id,
             )
         finally:
             _active_guardian_mode.reset(token)
@@ -752,6 +778,8 @@ def create_test_app(
                 filename=safe_name,
                 text=req.text_content,
                 sensitivity=req.sensitivity,
+                customer_id=req.customer_id,
+                case_id=req.case_id,
             )
             return {**summary, "filename": safe_name, "workspace_id": ws_id, "sensitivity": req.sensitivity}
 
@@ -784,6 +812,8 @@ def create_test_app(
                 filename=safe_name,
                 file_path=dest_path,
                 sensitivity=req.sensitivity,
+                customer_id=req.customer_id,
+                case_id=req.case_id,
             )
         except Exception as exc:
             dest_path.unlink(missing_ok=True)
@@ -793,13 +823,20 @@ def create_test_app(
 
     @app.patch("/test-api/workspaces/{workspace_id}")
     def update_workspace(workspace_id: str, req: WorkspaceUpdateRequest) -> dict[str, Any]:
-        ws = kg.set_workspace_policy(
-            workspace_id=workspace_id,
-            default_sensitivity=req.default_sensitivity,
-            mcp_enabled=req.mcp_enabled,
-            description=req.description,
-        )
-        return asdict(ws)
+        try:
+            ws = kg.set_workspace_policy(
+                workspace_id=workspace_id,
+                default_sensitivity=req.default_sensitivity,
+                mcp_enabled=req.mcp_enabled,
+                description=req.description,
+                privacy_mode=req.privacy_mode,
+                redact_categories=req.redact_categories,
+                use_pseudonyms=req.use_pseudonyms,
+                require_customer_scope=req.require_customer_scope,
+            )
+            return asdict(ws)
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
 
     @app.patch("/test-api/files/{file_id}")
     def update_file(file_id: str, req: FileUpdateRequest) -> dict[str, Any]:
@@ -809,6 +846,10 @@ def create_test_app(
                 workspace_id=req.workspace_id,
                 sensitivity=req.sensitivity,
                 mcp_enabled=req.mcp_enabled,
+                customer_id=req.customer_id,
+                clear_customer_id=req.clear_customer_id,
+                case_id=req.case_id,
+                clear_case_id=req.clear_case_id,
             )
             return asdict(rec)
         except KeyError as exc:
@@ -879,6 +920,7 @@ def create_test_app(
                 filename=item["filename"],
                 file_path=dest,
                 sensitivity=item["recommended_sensitivity"],
+                customer_id=item.get("client"),
             )
 
         return {
@@ -897,10 +939,7 @@ def create_test_app(
             kg.delete_file(fid)
         kg.workspaces.clear()
         kg.save()
-        with orchestrator._lock:
-            orchestrator.audit_log.clear()
-            orchestrator.pending_approvals.clear()
-            orchestrator._approved_grants.clear()
+        orchestrator.clear_runtime_state()
         recent_approved_hints.clear()
         for fpath in resolved_vault.iterdir():
             if fpath.is_file() and fpath.resolve().is_relative_to(resolved_vault):
@@ -910,9 +949,17 @@ def create_test_app(
     @app.post("/test-api/query")
     def run_query(req: TestQueryRequest) -> dict[str, Any]:
         ws_filter = req.workspace_id.strip() if req.workspace_id and req.workspace_id.strip() else None
+        cust_filter = req.customer_id.strip() if req.customer_id and req.customer_id.strip() else None
+        case_filter = req.case_id.strip() if req.case_id and req.case_id.strip() else None
         t0 = time.perf_counter()
 
-        raw_candidates = kg.retrieve(query=req.query, workspace_id=ws_filter, top_k=req.top_k)
+        raw_candidates = kg.retrieve(
+            query=req.query,
+            workspace_id=ws_filter,
+            top_k=req.top_k,
+            customer_id=cust_filter,
+            case_id=case_filter,
+        )
         raw_items = [
             {
                 "fact_id": c.fact_id,
@@ -920,6 +967,8 @@ def create_test_app(
                 "file_id": c.file_id,
                 "filename": kg.files[c.file_id].filename if c.file_id in kg.files else c.file_id,
                 "workspace_id": c.workspace_id,
+                "customer_id": c.customer_id,
+                "case_id": c.case_id,
                 "sensitivity": c.sensitivity,
                 "edge_id": c.edge_id,
                 "node_ids": c.node_ids,
@@ -951,6 +1000,9 @@ def create_test_app(
                 workspace_id=ws_filter,
                 top_k=req.top_k,
                 agent_client=req.agent_client,
+                customer_id=cust_filter,
+                case_id=case_filter,
+                session_id=req.session_id,
             )
         finally:
             _active_guardian_mode.reset(token)

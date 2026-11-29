@@ -1,30 +1,41 @@
-"""Anti-bleed local Knowledge Graph store and hybrid (subgraph + vector) retriever.
+"""Anti-bleed local Knowledge Graph store, hybrid (BM25 + subgraph + vector) retriever,
+and SQLite / AES-256-GCM encrypted-at-rest persistence.
 
-Key security invariant:
-- Sensitivity and `mcp_enabled` live dynamically on `FileRecord` / `WorkspaceRecord`.
-- Every `EdgeRecord` and `ChunkRecord` stores `file_id`.
-- At query and graph-visualization time, edges and chunks are filtered through the *current*
-  metadata of `file_id`, so moving a file into a `SECRET` or `mcp_enabled=False` sandbox takes
-  effect immediately without rebuilding the graph, and shared entity names never leak edges
-  across sandboxes.
+Key security invariants:
+1. Sensitivity (`PUBLIC`, `INTERNAL`, `CONFIDENTIAL`, `SECRET`, `VAULT_ONLY`), `mcp_enabled`,
+   per-sandbox privacy policies (`standard`, `anonymize`, `never_reveal`, `allow`), and
+   `customer_id` / `case_id` scoping live dynamically on `FileRecord` / `WorkspaceRecord`.
+2. `VAULT_ONLY` files and `never_reveal` workspaces are excluded *before* retrieval scoring so
+   they never reach the Guardian SLM or trigger `ASK_USER`.
+3. `customer_id` and `case_id` act as hard pre-retrieval filters (and `require_customer_scope`
+   blocks unscoped queries from touching client-tagged files), eliminating cross-client bleed.
+4. Per-user sandbox and customer ACLs (`UserRecord`) are enforced before retrieval.
+5. Precomputed token lists, an inverted posting index, and contiguous `float32` embedding matrices
+   replace per-request full-corpus re-tokenization and Python dot-product loops.
 """
 from __future__ import annotations
 
+import hmac
 import json
 import math
+import os
 import re
+import secrets
 import threading
 import uuid
 from collections import Counter
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
-from typing import Literal
+from typing import Any, Literal
 
 import numpy as np
 
-from ai.guardian.client import scrub_sensitive_spans
-from ai.kg.embedder import LocalEmbedder
+from ai.guardian.anonymizer import normalize_redact_categories
+from ai.guardian.client import PrivacyModeType, SensitivityType, scrub_sensitive_spans
+from ai.kg.embedder import EMBED_DIM, LocalEmbedder
 from ai.kg.extractor import chunk_text, extract_nodes_and_triples, read_document_text, sanitize_filename
+from ai.storage.crypto import VaultCipher, VaultDecryptionError, hash_api_token, resolve_or_create_cipher
+from ai.storage.sqlite_store import SQLiteVaultBackend
 
 _QUERY_STOPWORDS = frozenset(
     {
@@ -36,7 +47,34 @@ _QUERY_STOPWORDS = frozenset(
     }
 )
 
-SensitivityType = Literal["PUBLIC", "INTERNAL", "CONFIDENTIAL", "SECRET"]
+UserRoleType = Literal["admin", "member", "viewer"]
+
+
+def _clean_optional_scope(val: str | None) -> str | None:
+    if val is None:
+        return None
+    stripped = val.strip()
+    return stripped if stripped else None
+
+
+def _norm_scope_id(val: str | None) -> str | None:
+    cleaned = _clean_optional_scope(val)
+    return cleaned.lower() if cleaned is not None else None
+
+
+def _is_sqlite_path(path: Path | None) -> bool:
+    return path is not None and path.suffix.lower() in {".db", ".sqlite", ".sqlite3"}
+
+
+def default_storage_path() -> Path:
+    """Resolve storage path from `VAULTGRAPH_DB_PATH` or `VAULTGRAPH_KG_PATH`, defaulting to SQLite."""
+    db_env = os.getenv("VAULTGRAPH_DB_PATH", "").strip()
+    if db_env:
+        return Path(db_env)
+    kg_env = os.getenv("VAULTGRAPH_KG_PATH", "").strip()
+    if kg_env:
+        return Path(kg_env)
+    return Path("./data/vaultgraph.db")
 
 
 @dataclass(slots=True)
@@ -45,6 +83,10 @@ class WorkspaceRecord:
     description: str = ""
     default_sensitivity: SensitivityType = "INTERNAL"
     mcp_enabled: bool = True
+    privacy_mode: PrivacyModeType = "standard"
+    redact_categories: list[str] = field(default_factory=list)
+    use_pseudonyms: bool = False
+    require_customer_scope: bool = False
 
 
 @dataclass(slots=True)
@@ -54,6 +96,8 @@ class FileRecord:
     workspace_id: str
     sensitivity: SensitivityType
     mcp_enabled: bool = True
+    customer_id: str | None = None
+    case_id: str | None = None
 
 
 @dataclass(slots=True)
@@ -84,6 +128,45 @@ class ChunkRecord:
 
 
 @dataclass(slots=True)
+class UserRecord:
+    user_id: str
+    display_name: str = ""
+    role: UserRoleType = "member"
+    api_key_hash: str = ""
+    allowed_workspaces: list[str] = field(default_factory=lambda: ["*"])
+    allowed_customers: list[str] = field(default_factory=lambda: ["*"])
+    active: bool = True
+
+    def can_access_workspace(self, workspace_id: str) -> bool:
+        if not self.active:
+            return False
+        if "*" in self.allowed_workspaces:
+            return True
+        return workspace_id in self.allowed_workspaces
+
+    def can_access_customer(self, customer_id: str | None) -> bool:
+        if not self.active:
+            return False
+        if "*" in self.allowed_customers:
+            return True
+        norm_c = _norm_scope_id(customer_id)
+        if norm_c is None:
+            return False
+        allowed_norm = {_norm_scope_id(x) for x in self.allowed_customers if _norm_scope_id(x)}
+        return norm_c in allowed_norm
+
+    def to_public_dict(self) -> dict[str, Any]:
+        return {
+            "user_id": self.user_id,
+            "display_name": self.display_name,
+            "role": self.role,
+            "allowed_workspaces": list(self.allowed_workspaces),
+            "allowed_customers": list(self.allowed_customers),
+            "active": self.active,
+        }
+
+
+@dataclass(slots=True)
 class CandidateFact:
     fact_id: str
     fact_text: str
@@ -93,6 +176,8 @@ class CandidateFact:
     edge_id: str | None
     node_ids: list[str]
     score: float
+    customer_id: str | None = None
+    case_id: str | None = None
 
 
 class KnowledgeGraphStore:
@@ -101,11 +186,20 @@ class KnowledgeGraphStore:
         storage_path: Path | None = None,
         embedder: LocalEmbedder | None = None,
         allowed_vault_root: Path | None = None,
+        *,
+        encryption_key: str | bytes | None = None,
+        encrypt_at_rest: bool | None = None,
     ) -> None:
         self.storage_path = storage_path
         self.embedder = embedder or LocalEmbedder()
         self.allowed_vault_root = allowed_vault_root
+        self._encryption_key = encryption_key
+        self._encrypt_at_rest = encrypt_at_rest
         self._lock = threading.RLock()
+
+        self.sqlite_backend: SQLiteVaultBackend | None = None
+        self._json_cipher: VaultCipher | None = None
+        self._json_salt_b64: str | None = None
 
         self.workspaces: dict[str, WorkspaceRecord] = {}
         self.files: dict[str, FileRecord] = {}
@@ -113,28 +207,98 @@ class KnowledgeGraphStore:
         self._label_to_node_id: dict[str, str] = {}
         self.edges: dict[str, EdgeRecord] = {}
         self.chunks: dict[str, ChunkRecord] = {}
+        self.users: dict[str, UserRecord] = {}
 
-        if self.storage_path and self.storage_path.exists():
+        # Precomputed hybrid search index (eliminates O(N) re-tokenization and Python vector loops)
+        self._edge_tokens: dict[str, list[str]] = {}
+        self._chunk_tokens: dict[str, list[str]] = {}
+        self._inverted_edges: dict[str, set[str]] = {}
+        self._inverted_chunks: dict[str, set[str]] = {}
+        self._edge_id_to_row: dict[str, int] = {}
+        self._edge_matrix: np.ndarray = np.zeros((0, EMBED_DIM), dtype=np.float32)
+        self._chunk_id_to_row: dict[str, int] = {}
+        self._chunk_matrix: np.ndarray = np.zeros((0, EMBED_DIM), dtype=np.float32)
+
+        if _is_sqlite_path(self.storage_path):
+            assert self.storage_path is not None
+            self.sqlite_backend = SQLiteVaultBackend(
+                self.storage_path,
+                encryption_key=encryption_key,
+                encrypt_at_rest=encrypt_at_rest,
+            )
             self.load()
+        else:
+            if self.storage_path and self.storage_path.exists():
+                self.load()
+            else:
+                self._json_cipher, self._json_salt_b64 = resolve_or_create_cipher(
+                    self.storage_path,
+                    encryption_key=encryption_key,
+                    encrypt_at_rest=encrypt_at_rest,
+                )
 
+    @property
+    def storage_backend_name(self) -> str:
+        if self.sqlite_backend is not None:
+            return "sqlite-encrypted" if self.sqlite_backend.is_encrypted else "sqlite"
+        if self.storage_path is not None:
+            return "json-encrypted" if self._json_cipher is not None else "json"
+        return "memory"
+
+    @property
+    def is_encrypted_at_rest(self) -> bool:
+        if self.sqlite_backend is not None:
+            return self.sqlite_backend.is_encrypted
+        return self._json_cipher is not None
+
+    def close(self) -> None:
+        if self.sqlite_backend is not None:
+            self.sqlite_backend.close()
+
+    # ------------------------------------------------------------------
+    # Workspace & Policy Management
+    # ------------------------------------------------------------------
     def ensure_workspace(
         self,
         workspace_id: str,
         default_sensitivity: SensitivityType = "INTERNAL",
         mcp_enabled: bool = True,
         description: str = "",
+        *,
+        privacy_mode: PrivacyModeType | None = None,
+        redact_categories: list[str] | None = None,
+        use_pseudonyms: bool | None = None,
+        require_customer_scope: bool | None = None,
     ) -> WorkspaceRecord:
         with self._lock:
             ws_id = workspace_id.strip()
+            norm_cats = normalize_redact_categories(redact_categories) if redact_categories is not None else None
             if ws_id not in self.workspaces:
+                eff_mode: PrivacyModeType = privacy_mode or (
+                    "never_reveal" if default_sensitivity == "VAULT_ONLY" else "standard"
+                )
                 self.workspaces[ws_id] = WorkspaceRecord(
                     workspace_id=ws_id,
                     description=description or f"Workspace '{ws_id}'",
                     default_sensitivity=default_sensitivity,
                     mcp_enabled=mcp_enabled,
+                    privacy_mode=eff_mode,
+                    redact_categories=norm_cats or [],
+                    use_pseudonyms=bool(use_pseudonyms) if use_pseudonyms is not None else (eff_mode == "anonymize"),
+                    require_customer_scope=bool(require_customer_scope),
                 )
-            elif description:
-                self.workspaces[ws_id].description = description
+            else:
+                ws = self.workspaces[ws_id]
+                if description:
+                    ws.description = description
+                if privacy_mode is not None:
+                    ws.privacy_mode = privacy_mode
+                if norm_cats is not None:
+                    ws.redact_categories = norm_cats
+                if use_pseudonyms is not None:
+                    ws.use_pseudonyms = use_pseudonyms
+                if require_customer_scope is not None:
+                    ws.require_customer_scope = require_customer_scope
             return self.workspaces[ws_id]
 
     def set_workspace_policy(
@@ -143,6 +307,11 @@ class KnowledgeGraphStore:
         default_sensitivity: SensitivityType | None = None,
         mcp_enabled: bool | None = None,
         description: str | None = None,
+        *,
+        privacy_mode: PrivacyModeType | None = None,
+        redact_categories: list[str] | None = None,
+        use_pseudonyms: bool | None = None,
+        require_customer_scope: bool | None = None,
     ) -> WorkspaceRecord:
         with self._lock:
             ws = self.ensure_workspace(workspace_id)
@@ -152,9 +321,115 @@ class KnowledgeGraphStore:
                 ws.mcp_enabled = mcp_enabled
             if description is not None:
                 ws.description = description
+            if privacy_mode is not None:
+                ws.privacy_mode = privacy_mode
+                if privacy_mode == "anonymize" and use_pseudonyms is None:
+                    ws.use_pseudonyms = True
+            if redact_categories is not None:
+                ws.redact_categories = normalize_redact_categories(redact_categories)
+            if use_pseudonyms is not None:
+                ws.use_pseudonyms = use_pseudonyms
+            if require_customer_scope is not None:
+                ws.require_customer_scope = require_customer_scope
             self.save()
             return ws
 
+    # ------------------------------------------------------------------
+    # User Identity & Per-Sandbox / Per-Customer ACL Management
+    # ------------------------------------------------------------------
+    def create_or_update_user(
+        self,
+        user_id: str,
+        *,
+        display_name: str | None = None,
+        role: UserRoleType | None = None,
+        allowed_workspaces: list[str] | None = None,
+        allowed_customers: list[str] | None = None,
+        active: bool | None = None,
+        raw_api_key: str | None = None,
+        rotate_api_key: bool = False,
+    ) -> tuple[UserRecord, str | None]:
+        clean_uid = user_id.strip()
+        if not clean_uid:
+            raise ValueError("user_id cannot be empty.")
+
+        with self._lock:
+            existing = self.users.get(clean_uid)
+            issued_token: str | None = None
+            if raw_api_key is not None and raw_api_key.strip():
+                issued_token = raw_api_key.strip()
+                key_hash = hash_api_token(issued_token)
+            elif existing is None or rotate_api_key:
+                issued_token = f"vg_usr_{secrets.token_urlsafe(24)}"
+                key_hash = hash_api_token(issued_token)
+            else:
+                key_hash = existing.api_key_hash
+
+            if existing is None:
+                rec = UserRecord(
+                    user_id=clean_uid,
+                    display_name=(display_name or clean_uid).strip(),
+                    role=role or "member",
+                    api_key_hash=key_hash,
+                    allowed_workspaces=[w.strip() for w in (allowed_workspaces or ["*"]) if w.strip()] or ["*"],
+                    allowed_customers=[c.strip() for c in (allowed_customers or ["*"]) if c.strip()] or ["*"],
+                    active=True if active is None else active,
+                )
+            else:
+                rec = existing
+                rec.api_key_hash = key_hash
+                if display_name is not None:
+                    rec.display_name = display_name.strip()
+                if role is not None:
+                    rec.role = role
+                if allowed_workspaces is not None:
+                    rec.allowed_workspaces = [w.strip() for w in allowed_workspaces if w.strip()]
+                if allowed_customers is not None:
+                    rec.allowed_customers = [c.strip() for c in allowed_customers if c.strip()]
+                if active is not None:
+                    rec.active = active
+
+            self.users[clean_uid] = rec
+            if self.sqlite_backend is not None:
+                self.sqlite_backend.upsert_user(asdict(rec))
+            else:
+                self.save()
+            return rec, issued_token
+
+    def authenticate_user_token(self, raw_token: str) -> UserRecord | None:
+        tok = raw_token.strip()
+        if not tok:
+            return None
+        cand_hash = hash_api_token(tok)
+        with self._lock:
+            for user in self.users.values():
+                if user.active and user.api_key_hash and hmac.compare_digest(cand_hash, user.api_key_hash):
+                    return user
+        return None
+
+    def get_user(self, user_id: str) -> UserRecord | None:
+        with self._lock:
+            return self.users.get(user_id.strip())
+
+    def list_users(self) -> list[dict[str, Any]]:
+        with self._lock:
+            return [u.to_public_dict() for u in self.users.values()]
+
+    def delete_user(self, user_id: str) -> bool:
+        clean_uid = user_id.strip()
+        with self._lock:
+            if clean_uid not in self.users:
+                return False
+            del self.users[clean_uid]
+            if self.sqlite_backend is not None:
+                self.sqlite_backend.delete_user(clean_uid)
+            else:
+                self.save()
+            return True
+
+    # ------------------------------------------------------------------
+    # Document Ingestion & File Metadata
+    # ------------------------------------------------------------------
     def ingest_text(
         self,
         file_id: str,
@@ -163,8 +438,13 @@ class KnowledgeGraphStore:
         text: str,
         sensitivity: SensitivityType = "INTERNAL",
         mcp_enabled: bool = True,
-    ) -> dict[str, int | str]:
+        *,
+        customer_id: str | None = None,
+        case_id: str | None = None,
+    ) -> dict[str, Any]:
         safe_name = sanitize_filename(filename)
+        clean_customer = _clean_optional_scope(customer_id)
+        clean_case = _clean_optional_scope(case_id)
         with self._lock:
             # Re-indexing same file_id replaces its prior edges/chunks cleanly
             self._remove_file_artifacts_unlocked(file_id)
@@ -175,10 +455,14 @@ class KnowledgeGraphStore:
                 workspace_id=workspace_id,
                 sensitivity=sensitivity,
                 mcp_enabled=mcp_enabled,
+                customer_id=clean_customer,
+                case_id=clean_case,
             )
 
             raw_chunks = chunk_text(text)
-            chunk_vecs = self.embedder.encode(raw_chunks) if raw_chunks else np.zeros((0, 384), dtype=np.float32)
+            chunk_vecs = (
+                self.embedder.encode(raw_chunks) if raw_chunks else np.zeros((0, EMBED_DIM), dtype=np.float32)
+            )
             for idx, ch_text in enumerate(raw_chunks):
                 ch_id = f"ch_{uuid.uuid4().hex[:10]}"
                 self.chunks[ch_id] = ChunkRecord(
@@ -199,7 +483,7 @@ class KnowledgeGraphStore:
                 f"[Triple] {t.source} -> {t.relation} -> {t.target}. {t.fact_text}" for t in extracted_triples
             ]
             triple_vecs = (
-                self.embedder.encode(triple_texts) if triple_texts else np.zeros((0, 384), dtype=np.float32)
+                self.embedder.encode(triple_texts) if triple_texts else np.zeros((0, EMBED_DIM), dtype=np.float32)
             )
             for idx, tr in enumerate(extracted_triples):
                 src_id, _ = self._get_or_create_node_unlocked(tr.source, tr.source_type)
@@ -215,10 +499,13 @@ class KnowledgeGraphStore:
                     vector=triple_vecs[idx].tolist(),
                 )
 
+            self._rebuild_search_index_unlocked()
             self.save()
             return {
                 "status": "indexed",
                 "file_id": file_id,
+                "customer_id": clean_customer,
+                "case_id": clean_case,
                 "chunks_count": len(raw_chunks),
                 "entities_count": len(extracted_nodes),
                 "new_entities_count": added_entities,
@@ -233,7 +520,10 @@ class KnowledgeGraphStore:
         file_path: Path,
         sensitivity: SensitivityType = "INTERNAL",
         mcp_enabled: bool = True,
-    ) -> dict[str, int | str]:
+        *,
+        customer_id: str | None = None,
+        case_id: str | None = None,
+    ) -> dict[str, Any]:
         text = read_document_text(file_path, allowed_root=self.allowed_vault_root)
         return self.ingest_text(
             file_id=file_id,
@@ -242,6 +532,8 @@ class KnowledgeGraphStore:
             text=text,
             sensitivity=sensitivity,
             mcp_enabled=mcp_enabled,
+            customer_id=customer_id,
+            case_id=case_id,
         )
 
     def update_file_metadata(
@@ -250,6 +542,11 @@ class KnowledgeGraphStore:
         workspace_id: str | None = None,
         sensitivity: SensitivityType | None = None,
         mcp_enabled: bool | None = None,
+        *,
+        customer_id: str | None = None,
+        clear_customer_id: bool = False,
+        case_id: str | None = None,
+        clear_case_id: bool = False,
     ) -> FileRecord:
         with self._lock:
             if file_id not in self.files:
@@ -262,6 +559,14 @@ class KnowledgeGraphStore:
                 rec.sensitivity = sensitivity
             if mcp_enabled is not None:
                 rec.mcp_enabled = mcp_enabled
+            if clear_customer_id:
+                rec.customer_id = None
+            elif customer_id is not None:
+                rec.customer_id = _clean_optional_scope(customer_id)
+            if clear_case_id:
+                rec.case_id = None
+            elif case_id is not None:
+                rec.case_id = _clean_optional_scope(case_id)
             self.save()
             return rec
 
@@ -272,6 +577,7 @@ class KnowledgeGraphStore:
             self._remove_file_artifacts_unlocked(file_id)
             del self.files[file_id]
             self._prune_orphan_nodes_unlocked()
+            self._rebuild_search_index_unlocked()
             self.save()
             return True
 
@@ -284,26 +590,68 @@ class KnowledgeGraphStore:
                 if persist:
                     self.save()
 
-    def list_mcp_workspaces(self) -> list[dict[str, str]]:
+    def get_known_entities_for_file(self, file_id: str) -> tuple[tuple[str, ...], tuple[str, ...]]:
+        """Return `(known_persons, known_companies)` scoped to `file_id` for local anonymization."""
         with self._lock:
-            return [
-                {
+            persons: list[str] = []
+            companies: list[str] = []
+            seen_p: set[str] = set()
+            seen_c: set[str] = set()
+
+            frec = self.files.get(file_id)
+            if frec and frec.customer_id:
+                cust = frec.customer_id.strip()
+                if len(cust) >= 3:
+                    seen_c.add(cust.lower())
+                    companies.append(cust)
+
+            for edge in self.edges.values():
+                if edge.file_id != file_id:
+                    continue
+                for nid in (edge.source, edge.target):
+                    node = self.nodes.get(nid)
+                    if node is None:
+                        continue
+                    low = node.label.lower()
+                    if node.type == "PERSON" and low not in seen_p:
+                        seen_p.add(low)
+                        persons.append(node.label)
+                    elif node.type == "ORGANIZATION" and low not in seen_c:
+                        seen_c.add(low)
+                        companies.append(node.label)
+
+            return tuple(persons), tuple(companies)
+
+    def list_mcp_workspaces(self, *, user: UserRecord | None = None) -> list[dict[str, Any]]:
+        with self._lock:
+            out: list[dict[str, Any]] = []
+            for ws in self.workspaces.values():
+                if not ws.mcp_enabled or ws.privacy_mode == "never_reveal":
+                    continue
+                if user is not None and not user.can_access_workspace(ws.workspace_id):
+                    continue
+                entry: dict[str, Any] = {
                     "workspace_id": ws.workspace_id,
                     "description": ws.description,
                     "default_sensitivity": ws.default_sensitivity,
+                    "privacy_mode": ws.privacy_mode,
+                    "require_customer_scope": ws.require_customer_scope,
                 }
-                for ws in self.workspaces.values()
-                if ws.mcp_enabled
-            ]
+                out.append(entry)
+            return out
 
     def get_graph_view(
         self,
         workspace_id: str | None = None,
         *,
+        customer_id: str | None = None,
+        case_id: str | None = None,
         include_disabled: bool = False,
         redact_sensitive: bool = False,
     ) -> dict[str, list[dict]]:
-        """Export nodes and edges strictly scoped to `workspace_id` (zero cross-workspace bleed)."""
+        """Export nodes and edges strictly scoped to `workspace_id` / `customer_id` / `case_id`."""
+        q_cust = _norm_scope_id(customer_id)
+        q_case = _norm_scope_id(case_id)
         with self._lock:
             visible_edges: list[dict] = []
             node_workspaces: dict[str, set[str]] = {}
@@ -315,24 +663,32 @@ class KnowledgeGraphStore:
                     continue
                 ws = self.workspaces.get(f_rec.workspace_id)
                 ws_enabled = ws.mcp_enabled if ws is not None else True
-                if not include_disabled and not (f_rec.mcp_enabled and ws_enabled):
+                ws_never = ws.privacy_mode == "never_reveal" if ws is not None else False
+                is_vault_only = f_rec.sensitivity == "VAULT_ONLY" or ws_never
+
+                if not include_disabled and (not (f_rec.mcp_enabled and ws_enabled) or is_vault_only):
                     continue
                 if workspace_id is not None and f_rec.workspace_id != workspace_id:
                     continue
+                if q_cust is not None and _norm_scope_id(f_rec.customer_id) != q_cust:
+                    continue
+                if q_case is not None and _norm_scope_id(f_rec.case_id) != q_case:
+                    continue
 
                 if redact_sensitive:
-                    if f_rec.sensitivity == "SECRET":
+                    if is_vault_only:
+                        rendered_fact = "[VAULT_ONLY]"
+                    elif f_rec.sensitivity == "SECRET":
                         rendered_fact = "[REDACTED_SECRET]"
                     else:
                         rendered_fact, _ = scrub_sensitive_spans(edge.fact_text)
                 else:
                     rendered_fact = edge.fact_text
 
-                if f_rec.sensitivity != "SECRET":
+                if not is_vault_only and f_rec.sensitivity != "SECRET":
                     non_secret_nodes.add(edge.source)
                     non_secret_nodes.add(edge.target)
-                else:
-                    # Source entity (subject) can stay readable if non-sensitive, target value of SECRET edge is masked
+                elif not is_vault_only:
                     non_secret_nodes.add(edge.source)
 
                 visible_edges.append(
@@ -344,8 +700,10 @@ class KnowledgeGraphStore:
                         "fact_text": rendered_fact,
                         "file_id": edge.file_id,
                         "workspace_id": f_rec.workspace_id,
+                        "customer_id": f_rec.customer_id,
+                        "case_id": f_rec.case_id,
                         "sensitivity": f_rec.sensitivity,
-                        "mcp_enabled": bool(f_rec.mcp_enabled and ws_enabled),
+                        "mcp_enabled": bool(f_rec.mcp_enabled and ws_enabled and not is_vault_only),
                         "last_decision": edge.last_decision,
                     }
                 )
@@ -374,9 +732,11 @@ class KnowledgeGraphStore:
                 )
             return {"nodes": visible_nodes, "edges": visible_edges}
 
+    # ------------------------------------------------------------------
+    # Precomputed Inverted Index & Vector Matrix Hybrid Retrieval
+    # ------------------------------------------------------------------
     @staticmethod
     def _tokenize_for_bm25(text: str) -> list[str]:
-        # Normalize numbers with commas (`1,243` -> `1243`) and light English plurals (`ports` -> `port`)
         decomma = re.sub(r"(?<=\d),(?=\d{3}\b)", "", text.lower())
         out: list[str] = []
         for tok in re.findall(r"[a-z0-9äöüß]{2,}", decomma):
@@ -390,22 +750,93 @@ class KnowledgeGraphStore:
                 out.append(tok)
         return out
 
+    def _rebuild_search_index_unlocked(self) -> None:
+        """Build pre-tokenized BM25 postings and contiguous float32 vector matrices for fast retrieval."""
+        self._edge_tokens.clear()
+        self._chunk_tokens.clear()
+        self._inverted_edges.clear()
+        self._inverted_chunks.clear()
+        self._edge_id_to_row.clear()
+        self._chunk_id_to_row.clear()
+
+        e_ids = list(self.edges.keys())
+        e_mat = np.zeros((len(e_ids), EMBED_DIM), dtype=np.float32)
+        for row_idx, eid in enumerate(e_ids):
+            e = self.edges[eid]
+            self._edge_id_to_row[eid] = row_idx
+            if e.vector and len(e.vector) == EMBED_DIM:
+                e_mat[row_idx] = np.asarray(e.vector, dtype=np.float32)
+            src_lbl = self.nodes[e.source].label if e.source in self.nodes else e.source
+            dst_lbl = self.nodes[e.target].label if e.target in self.nodes else e.target
+            toks = self._tokenize_for_bm25(f"{src_lbl} {e.relation} {dst_lbl} {e.fact_text}")
+            self._edge_tokens[eid] = toks
+            for t in set(toks):
+                self._inverted_edges.setdefault(t, set()).add(eid)
+        self._edge_matrix = e_mat
+
+        c_ids = list(self.chunks.keys())
+        c_mat = np.zeros((len(c_ids), EMBED_DIM), dtype=np.float32)
+        for row_idx, cid in enumerate(c_ids):
+            ch = self.chunks[cid]
+            self._chunk_id_to_row[cid] = row_idx
+            if ch.vector and len(ch.vector) == EMBED_DIM:
+                c_mat[row_idx] = np.asarray(ch.vector, dtype=np.float32)
+            toks = self._tokenize_for_bm25(ch.text)
+            self._chunk_tokens[cid] = toks
+            for t in set(toks):
+                self._inverted_chunks.setdefault(t, set()).add(cid)
+        self._chunk_matrix = c_mat
+
     def retrieve(
         self,
         query: str,
         workspace_id: str | None = None,
         top_k: int = 5,
+        *,
+        customer_id: str | None = None,
+        case_id: str | None = None,
+        user: UserRecord | None = None,
     ) -> list[CandidateFact]:
-        """Hybrid BM25/IDF + dense vector + degree-damped subgraph retrieval over MCP-enabled files."""
+        """Hybrid BM25/IDF + vectorized cosine + degree-damped subgraph retrieval with hard scope & ACL filters."""
+        q_cust = _norm_scope_id(customer_id)
+        q_case = _norm_scope_id(case_id)
+
         with self._lock:
+            if len(self._edge_id_to_row) != len(self.edges) or len(self._chunk_id_to_row) != len(self.chunks):
+                self._rebuild_search_index_unlocked()
+
             allowed_files: dict[str, FileRecord] = {}
             for fid, frec in self.files.items():
                 ws = self.workspaces.get(frec.workspace_id)
                 ws_enabled = ws.mcp_enabled if ws is not None else True
+                ws_mode = ws.privacy_mode if ws is not None else "standard"
+                ws_req_cust = ws.require_customer_scope if ws is not None else False
+
+                # 1. MCP kill-switch & VAULT_ONLY / never_reveal hard pre-filter (never reaches Guardian)
                 if not (frec.mcp_enabled and ws_enabled):
                     continue
+                if frec.sensitivity == "VAULT_ONLY" or ws_mode == "never_reveal":
+                    continue
+
+                # 2. Workspace filter & User ACL filter
                 if workspace_id is not None and frec.workspace_id != workspace_id:
                     continue
+                if user is not None:
+                    if not user.can_access_workspace(frec.workspace_id):
+                        continue
+                    if not user.can_access_customer(frec.customer_id):
+                        continue
+
+                # 3. Hard Customer / Case isolation rules
+                f_cust = _norm_scope_id(frec.customer_id)
+                f_case = _norm_scope_id(frec.case_id)
+                if q_cust is not None and f_cust != q_cust:
+                    continue
+                if q_case is not None and f_case != q_case:
+                    continue
+                if ws_req_cust and q_cust is None and q_case is None and (f_cust is not None or f_case is not None):
+                    continue
+
                 allowed_files[fid] = frec
 
             if not allowed_files:
@@ -418,43 +849,63 @@ class KnowledgeGraphStore:
             allowed_edges = [e for e in self.edges.values() if e.file_id in allowed_files]
             allowed_chunks = [ch for ch in self.chunks.values() if ch.file_id in allowed_files]
 
-            # Build corpus token statistics (edges + chunks) for IDF-weighted BM25 ranking
+            total_docs = len(allowed_edges) + len(allowed_chunks)
+            if total_docs == 0:
+                return []
+
+            # Vectorized BLAS cosine similarity over all allowed edges & chunks in one C/NumPy call
+            if allowed_edges:
+                e_rows = [self._edge_id_to_row[e.id] for e in allowed_edges]
+                edge_vec_scores = np.maximum(0.0, self._edge_matrix[e_rows] @ q_vec)
+            else:
+                edge_vec_scores = np.zeros(0, dtype=np.float32)
+
+            if allowed_chunks:
+                c_rows = [self._chunk_id_to_row[ch.id] for ch in allowed_chunks]
+                chunk_vec_scores = np.maximum(0.0, self._chunk_matrix[c_rows] @ q_vec)
+            else:
+                chunk_vec_scores = np.zeros(0, dtype=np.float32)
+
+            # Use precomputed token lists for corpus statistics & BM25
             edge_docs: list[tuple[EdgeRecord, str, str, list[str]]] = []
             node_degrees: Counter[str] = Counter()
+            df: Counter[str] = Counter()
+            total_len = 0
+
             for e in allowed_edges:
                 node_degrees[e.source] += 1
                 node_degrees[e.target] += 1
                 src_lbl = self.nodes[e.source].label if e.source in self.nodes else e.source
                 dst_lbl = self.nodes[e.target].label if e.target in self.nodes else e.target
-                toks = self._tokenize_for_bm25(f"{src_lbl} {e.relation} {dst_lbl} {e.fact_text}")
+                toks = self._edge_tokens.get(e.id, [])
                 edge_docs.append((e, src_lbl, dst_lbl, toks))
-
-            chunk_docs: list[tuple[ChunkRecord, list[str]]] = [
-                (ch, self._tokenize_for_bm25(ch.text)) for ch in allowed_chunks
-            ]
-
-            total_docs = len(edge_docs) + len(chunk_docs)
-            if total_docs == 0:
-                return []
-
-            df: Counter[str] = Counter()
-            total_len = 0
-            for _, _, _, toks in edge_docs:
                 total_len += len(toks)
-                for t in set(toks):
-                    df[t] += 1
-            for _, toks in chunk_docs:
+                for t in q_tokens:
+                    if e.id in self._inverted_edges.get(t, ()):
+                        df[t] += 1
+
+            chunk_docs: list[tuple[ChunkRecord, list[str]]] = []
+            for ch in allowed_chunks:
+                toks = self._chunk_tokens.get(ch.id, [])
+                chunk_docs.append((ch, toks))
                 total_len += len(toks)
-                for t in set(toks):
-                    df[t] += 1
+                for t in q_tokens:
+                    if ch.id in self._inverted_chunks.get(t, ()):
+                        df[t] += 1
 
             avgdl = max(1.0, total_len / total_docs)
             idf: dict[str, float] = {}
             for tok in q_tokens:
                 n_q = df.get(tok, 0)
-                # Smooth positive IDF so even small 2-doc corpora reward exact term matches
                 idf[tok] = math.log(1.0 + (total_docs - n_q + 0.5) / (n_q + 0.5)) + 0.25
             total_q_idf = sum(idf.values()) or 1.0
+
+            # Inverted-index candidate gating: only compute BM25 on items matching at least one query token!
+            matching_edge_ids: set[str] = set()
+            matching_chunk_ids: set[str] = set()
+            for tok in q_tokens:
+                matching_edge_ids.update(self._inverted_edges.get(tok, ()))
+                matching_chunk_ids.update(self._inverted_chunks.get(tok, ()))
 
             def _bm25(doc_toks: list[str]) -> float:
                 if not doc_toks or not q_tokens:
@@ -471,10 +922,13 @@ class KnowledgeGraphStore:
                         score += idf[tok] * ((freq * (k1 + 1.0)) / denom)
                 return score
 
-            # 1. Seed entity nodes by whole-token IDF match, damped by node degree to prevent hub dominance
+            # 1. Seed entity nodes (restricted strictly to nodes appearing in allowed_edges)
             node_match_strength: dict[str, float] = {}
             if q_tokens:
-                for nid, node in self.nodes.items():
+                for nid in node_degrees:
+                    node = self.nodes.get(nid)
+                    if node is None:
+                        continue
                     n_toks = set(self._tokenize_for_bm25(node.label))
                     shared = q_tokens & n_toks
                     if not shared:
@@ -493,8 +947,12 @@ class KnowledgeGraphStore:
                     hop1_strength[e.source] = max(hop1_strength.get(e.source, 0.0), best * 0.4)
                     hop1_strength[e.target] = max(hop1_strength.get(e.target, 0.0), best * 0.4)
 
-            edge_bm25 = [_bm25(toks) for _, _, _, toks in edge_docs]
-            chunk_bm25 = [_bm25(toks) for _, toks in chunk_docs]
+            edge_bm25 = [
+                _bm25(toks) if e.id in matching_edge_ids else 0.0 for e, _, _, toks in edge_docs
+            ]
+            chunk_bm25 = [
+                _bm25(toks) if ch.id in matching_chunk_ids else 0.0 for ch, toks in chunk_docs
+            ]
             max_bm25 = max(edge_bm25 + chunk_bm25, default=0.0)
 
             def _norm_bm25(raw_b: float) -> float:
@@ -502,8 +960,6 @@ class KnowledgeGraphStore:
                     return 0.0
                 return 0.55 * (raw_b / max_bm25) + min(0.25, raw_b * 0.04)
 
-            # Precompute file/workspace/title context tokens so document-identifying query terms
-            # help select the right file globally while letting specific question terms rank facts inside it.
             first_sec_by_file: dict[str, str] = {}
             for ch in allowed_chunks:
                 if ch.file_id not in first_sec_by_file and ch.text.startswith("["):
@@ -515,8 +971,10 @@ class KnowledgeGraphStore:
             for fid, frec in allowed_files.items():
                 stem_words = Path(frec.filename).stem.replace("_", " ").replace("-", " ")
                 ws_words = frec.workspace_id.replace("_", " ").replace("-", " ")
+                cust_words = (frec.customer_id or "").replace("_", " ").replace("-", " ")
+                case_words = (frec.case_id or "").replace("_", " ").replace("-", " ")
                 top_sec = first_sec_by_file.get(fid, "")
-                ctx_toks = set(self._tokenize_for_bm25(f"{stem_words} {ws_words} {top_sec}"))
+                ctx_toks = set(self._tokenize_for_bm25(f"{stem_words} {ws_words} {cust_words} {case_words} {top_sec}"))
                 doc_shared = q_tokens & ctx_toks
                 f_bonus = 0.30 * (sum(idf[t] for t in doc_shared) / total_q_idf) if q_tokens else 0.0
                 spec_q = q_tokens - ctx_toks
@@ -535,7 +993,7 @@ class KnowledgeGraphStore:
 
             for idx, (e, src_lbl, dst_lbl, toks) in enumerate(edge_docs):
                 frec = allowed_files[e.file_id]
-                vec_score = max(0.0, float(np.dot(q_vec, np.asarray(e.vector, dtype=np.float32)))) if e.vector else 0.0
+                vec_score = float(edge_vec_scores[idx])
                 lex_score = _norm_bm25(edge_bm25[idx])
 
                 direct_node = max(node_match_strength.get(e.source, 0.0), node_match_strength.get(e.target, 0.0))
@@ -560,19 +1018,24 @@ class KnowledgeGraphStore:
                         edge_id=e.id,
                         node_ids=[e.source, e.target],
                         score=round(total_score, 4),
+                        customer_id=frec.customer_id,
+                        case_id=frec.case_id,
                     )
                 )
 
-            # 3. Score allowed chunks on the same BM25 + vector scale (catches prose, numbers, multi-sentence logic)
+            # 3. Score allowed chunks on the same BM25 + vector scale
             ordered_covered = sorted(covered_texts, key=len, reverse=True)
             for idx, (ch, toks) in enumerate(chunk_docs):
+                vec_score = float(chunk_vec_scores[idx])
+                raw_c_bm25 = chunk_bm25[idx]
+                if raw_c_bm25 <= 0.0 and vec_score * 0.35 <= 0.05:
+                    continue
                 if self._is_chunk_wholly_covered(ch.text, ordered_covered):
                     continue
 
                 frec = allowed_files[ch.file_id]
-                vec_score = max(0.0, float(np.dot(q_vec, np.asarray(ch.vector, dtype=np.float32)))) if ch.vector else 0.0
-                lex_score = _norm_bm25(chunk_bm25[idx])
-                ctx_boost = _ctx_boost(ch.file_id, set(toks), chunk_bm25[idx], vec_score)
+                lex_score = _norm_bm25(raw_c_bm25)
+                ctx_boost = _ctx_boost(ch.file_id, set(toks), raw_c_bm25, vec_score)
                 total_score = vec_score * 0.35 + lex_score + ctx_boost
                 if total_score <= 0.05:
                     continue
@@ -587,12 +1050,14 @@ class KnowledgeGraphStore:
                         edge_id=None,
                         node_ids=[],
                         score=round(total_score, 4),
+                        customer_id=frec.customer_id,
+                        case_id=frec.case_id,
                     )
                 )
 
             candidates.sort(key=lambda c: c.score, reverse=True)
 
-            # 4. Deduplicate near-identical evidence texts (and coalesce same-file subsets) so top_k stays diverse
+            # 4. Deduplicate near-identical evidence texts and coalesce same-file subsets
             deduped: list[CandidateFact] = []
             seen_evidence: list[str] = []
             for cand in candidates:
@@ -605,8 +1070,6 @@ class KnowledgeGraphStore:
                 ev_body = re.sub(r"\s+", " ", ev_body).strip()
                 if any(ev_body == prev or (len(ev_body) >= 18 and ev_body in prev) for prev in seen_evidence):
                     continue
-                # If `cand` is a multi-line chunk from the same file that wholly contains earlier single-line triples,
-                # coalesce those subsets into `cand` so top_k slots are not wasted repeating identical lines.
                 kept_pairs = [
                     (prev_c, prev_ev)
                     for prev_c, prev_ev in zip(deduped, seen_evidence)
@@ -634,10 +1097,23 @@ class KnowledgeGraphStore:
             return True
         return any(body in cov or body_no_sec in cov for cov in ordered_covered)
 
+    # ------------------------------------------------------------------
+    # Persistence (SQLite Encrypted-at-Rest or JSON / Encrypted JSON)
+    # ------------------------------------------------------------------
     def save(self) -> None:
         if not self.storage_path:
             return
         with self._lock:
+            if self.sqlite_backend is not None:
+                self.sqlite_backend.save_kg_snapshot(
+                    workspaces={k: asdict(v) for k, v in self.workspaces.items()},
+                    files={k: asdict(v) for k, v in self.files.items()},
+                    nodes={k: asdict(v) for k, v in self.nodes.items()},
+                    edges={k: asdict(v) for k, v in self.edges.items()},
+                    chunks={k: asdict(v) for k, v in self.chunks.items()},
+                )
+                return
+
             self.storage_path.parent.mkdir(parents=True, exist_ok=True)
             payload = {
                 "workspaces": {k: asdict(v) for k, v in self.workspaces.items()},
@@ -645,22 +1121,104 @@ class KnowledgeGraphStore:
                 "nodes": {k: asdict(v) for k, v in self.nodes.items()},
                 "edges": {k: asdict(v) for k, v in self.edges.items()},
                 "chunks": {k: asdict(v) for k, v in self.chunks.items()},
+                "users": {k: asdict(v) for k, v in self.users.items()},
             }
+            serialized = json.dumps(payload, ensure_ascii=False)
+            if self._json_cipher is not None:
+                envelope = {
+                    "encrypted": True,
+                    "version": 1,
+                    "kdf_salt": self._json_salt_b64,
+                    "ciphertext": self._json_cipher.encrypt_str(serialized),
+                }
+                file_text = json.dumps(envelope, ensure_ascii=False)
+            else:
+                file_text = serialized
+
             tmp_path = self.storage_path.with_suffix(".tmp")
-            tmp_path.write_text(json.dumps(payload, ensure_ascii=False), encoding="utf-8")
+            tmp_path.write_text(file_text, encoding="utf-8")
             tmp_path.replace(self.storage_path)
 
     def load(self) -> None:
-        if not self.storage_path or not self.storage_path.exists():
+        if not self.storage_path:
             return
         with self._lock:
-            data = json.loads(self.storage_path.read_text(encoding="utf-8"))
-            self.workspaces = {k: WorkspaceRecord(**v) for k, v in data.get("workspaces", {}).items()}
-            self.files = {k: FileRecord(**v) for k, v in data.get("files", {}).items()}
+            if self.sqlite_backend is not None:
+                data = self.sqlite_backend.load_kg_snapshot()
+                users_raw = self.sqlite_backend.load_users()
+            else:
+                if not self.storage_path.exists():
+                    return
+                raw_outer = json.loads(self.storage_path.read_text(encoding="utf-8"))
+                if isinstance(raw_outer, dict) and raw_outer.get("encrypted") is True:
+                    salt_b64 = raw_outer.get("kdf_salt")
+                    cipher, _ = resolve_or_create_cipher(
+                        self.storage_path,
+                        encryption_key=self._encryption_key,
+                        encrypt_at_rest=True,
+                        persisted_salt_b64=salt_b64,
+                    )
+                    if cipher is None:
+                        raise VaultDecryptionError("Encrypted JSON KG requires an encryption key.")
+                    self._json_cipher = cipher
+                    self._json_salt_b64 = salt_b64
+                    decrypted = cipher.decrypt_str(str(raw_outer["ciphertext"]))
+                    data = json.loads(decrypted)
+                else:
+                    self._json_cipher, self._json_salt_b64 = resolve_or_create_cipher(
+                        self.storage_path,
+                        encryption_key=self._encryption_key,
+                        encrypt_at_rest=self._encrypt_at_rest,
+                    )
+                    if self._encrypt_at_rest is True and self._json_cipher is not None:
+                        # Allow loading plaintext once when migrating to encrypted mode
+                        data = raw_outer
+                    else:
+                        data = raw_outer
+                users_raw = data.get("users", {})
+
+            self.workspaces = {
+                k: WorkspaceRecord(
+                    workspace_id=v["workspace_id"],
+                    description=v.get("description", ""),
+                    default_sensitivity=v.get("default_sensitivity", "INTERNAL"),
+                    mcp_enabled=bool(v.get("mcp_enabled", True)),
+                    privacy_mode=v.get("privacy_mode", "standard"),
+                    redact_categories=list(v.get("redact_categories", [])),
+                    use_pseudonyms=bool(v.get("use_pseudonyms", False)),
+                    require_customer_scope=bool(v.get("require_customer_scope", False)),
+                )
+                for k, v in data.get("workspaces", {}).items()
+            }
+            self.files = {
+                k: FileRecord(
+                    file_id=v["file_id"],
+                    filename=v["filename"],
+                    workspace_id=v["workspace_id"],
+                    sensitivity=v["sensitivity"],
+                    mcp_enabled=bool(v.get("mcp_enabled", True)),
+                    customer_id=v.get("customer_id"),
+                    case_id=v.get("case_id"),
+                )
+                for k, v in data.get("files", {}).items()
+            }
             self.nodes = {k: NodeRecord(**v) for k, v in data.get("nodes", {}).items()}
             self._label_to_node_id = {n.label.lower(): n.id for n in self.nodes.values()}
             self.edges = {k: EdgeRecord(**v) for k, v in data.get("edges", {}).items()}
             self.chunks = {k: ChunkRecord(**v) for k, v in data.get("chunks", {}).items()}
+            self.users = {
+                k: UserRecord(
+                    user_id=v["user_id"],
+                    display_name=v.get("display_name", ""),
+                    role=v.get("role", "member"),
+                    api_key_hash=v.get("api_key_hash", ""),
+                    allowed_workspaces=list(v.get("allowed_workspaces", ["*"])),
+                    allowed_customers=list(v.get("allowed_customers", ["*"])),
+                    active=bool(v.get("active", True)),
+                )
+                for k, v in users_raw.items()
+            }
+            self._rebuild_search_index_unlocked()
 
     def _get_or_create_node_unlocked(self, label: str, entity_type: str) -> tuple[str, bool]:
         key = label.strip().lower()

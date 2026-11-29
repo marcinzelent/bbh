@@ -136,10 +136,14 @@ sequenceDiagram
 ### 4.1 Application Layer (`FE`, `BE`, `FS`, `DB`) — *Robin & Sam*
 
 - **Workspaces / Sandboxes**: Logical containers (`finance`, `hr`, `medical`, `engineering`, `public-notes`) with:
-  - `default_sensitivity`: `PUBLIC` | `INTERNAL` | `CONFIDENTIAL` | `SECRET`
+  - `default_sensitivity`: `PUBLIC` | `INTERNAL` | `CONFIDENTIAL` | `SECRET` | `VAULT_ONLY` (`VAULT_ONLY` is skipped pre-retrieval and never reaches Guardian or `ASK_USER`).
   - `mcp_enabled`: Instant kill-switch toggle to take an entire workspace offline from MCP.
+  - `privacy_mode`: `standard` | `anonymize` | `never_reveal` | `allow`
+  - `redact_categories`: Per-sandbox configurable redaction/anonymization categories (`PERSON`, `COMPANY`, `ADDRESS`, `NUMBER`, `IBAN`, `EMAIL`, `PHONE`, `SALARY`, `SSN_TAX`, `MRN`, `API_KEY`, `CONN_URI`, `PASSWORD`, plus aliases `NAMES`, `NUMBERS`, `PII`, `SECRETS`).
+  - `use_pseudonyms`: Replaces detected entities with consistent session stand-ins (`Client A`, `Person 1`, `Address 1`, `Amount 1`).
+  - `require_customer_scope`: Hard rule requiring `customer_id` or `case_id` on queries touching client-tagged files.
 - **File Metadata (`DB`)**:
-  - `file_id`, `filename`, `workspace_id`, `storage_path`, `sensitivity` (inherits workspace default or per-file override), `ingestion_status`.
+  - `file_id`, `filename`, `workspace_id`, `customer_id`, `case_id`, `storage_path`, `sensitivity` (inherits workspace default or per-file override including `VAULT_ONLY`), `ingestion_status`.
 - **Graphical Interface Views (`FE`)**:
   1. **Sandbox & File Vault**: Upload files, organize folders/sandboxes, and adjust sensitivity badges on the fly.
   2. **Interactive Knowledge Graph**: Renders `GET /ai/graph` and animates per-query Guardian decisions (`Green` = `ALLOW`, `Yellow` = `REDACT` / `ASK_USER`, `Red` = `DENY`).
@@ -295,7 +299,11 @@ synthgen:
 
 To allow **Robin & Sam** (`APP` on port `8000`) and **Marcin & Constantin** (`AI` on port `8001`) to build in parallel and integrate cleanly, the two services communicate over JSON HTTP.
 
-> **Authentication & Capability Isolation**: All privileged App $\rightarrow$ AI endpoints (`/ai/ingest`, `/ai/files/*`, `/ai/workspaces`, `/ai/graph`, `/ai/audit-events`, `/ai/approvals/*`) require `X-VaultGraph-Token: <VAULTGRAPH_ADMIN_TOKEN>` (or `Authorization: Bearer <token>`). Untrusted Agents over MCP or unauthenticated `POST /ai/query` never receive `approval_id` capability tokens or raw denied facts.
+> **Authentication & Capability Isolation**:
+> - All privileged App $\rightarrow$ AI endpoints (`/ai/ingest`, `/ai/files/*`, `/ai/workspaces`, `/ai/users/*`, `/ai/graph`, `/ai/audit-events`, `/ai/approvals/*`) require `X-VaultGraph-Token: <VAULTGRAPH_ADMIN_TOKEN>` (or `Authorization: Bearer <admin_token>`).
+> - Per-employee MCP / query sessions authenticate via `X-VaultGraph-User-Token: <vg_usr_...>` (or `VAULTGRAPH_USER_TOKEN` in MCP), enforced automatically when `VAULTGRAPH_REQUIRE_USER_AUTH=true`. User sandbox (`allowed_workspaces`) and client (`allowed_customers`) ACLs are checked *before* retrieval.
+> - Untrusted Agents never receive `approval_id` capability tokens or raw denied facts.
+> - Storage defaults to unified SQLite (`VAULTGRAPH_DB_PATH=./data/vaultgraph.db`) with **AES-256-GCM encryption at rest** across KG nodes, edges, chunks, persisted audit events, approval queues, and session pseudonym tables.
 
 ### 5.1 `POST /ai/ingest` (App $\rightarrow$ AI)
 Triggered when a file is uploaded or re-indexed.
@@ -306,32 +314,57 @@ Triggered when a file is uploaded or re-indexed.
   "workspace_id": "finance",
   "filename": "acme_vendor_agreement.pdf",
   "file_path": "/absolute/path/to/vault/f_8821.pdf",
-  "sensitivity": "CONFIDENTIAL"
+  "sensitivity": "CONFIDENTIAL",
+  "customer_id": "acme-corp",
+  "case_id": "case-2026-04"
 }
 
 // Response 200 OK
 {
   "status": "indexed",
   "file_id": "f_8821",
+  "customer_id": "acme-corp",
+  "case_id": "case-2026-04",
   "chunks_count": 6,
   "entities_count": 11,
   "edges_count": 9
 }
 ```
 
-### 5.2 `PATCH /ai/files/{file_id}` & `DELETE /ai/files/{file_id}` (App $\rightarrow$ AI)
-Triggered when a user moves a file between workspaces, changes its sensitivity, toggles `mcp_enabled`, or deletes a file.
+### 5.2 `PATCH /ai/files/{file_id}`, `DELETE /ai/files/{file_id}`, `PATCH /ai/workspaces/{workspace_id}` & `/ai/users` (App $\rightarrow$ AI)
+Triggered when a user moves a file, changes sensitivity (including `VAULT_ONLY`), assigns `customer_id`/`case_id`, configures sandbox privacy policies, or manages employee sandbox ACLs.
 ```json
-// PATCH Request
+// PATCH /ai/files/{file_id}
 {
-  "workspace_id": "archive",
-  "sensitivity": "SECRET",
-  "mcp_enabled": false
+  "workspace_id": "clients",
+  "sensitivity": "VAULT_ONLY",
+  "customer_id": "acme-corp",
+  "case_id": "case-2026-04",
+  "mcp_enabled": true
+}
+
+// PATCH /ai/workspaces/{workspace_id}
+{
+  "default_sensitivity": "CONFIDENTIAL",
+  "privacy_mode": "anonymize",
+  "redact_categories": ["PERSON", "COMPANY", "ADDRESS", "NUMBER"],
+  "use_pseudonyms": true,
+  "require_customer_scope": true,
+  "mcp_enabled": true
+}
+
+// POST /ai/users
+{
+  "user_id": "emp_anna",
+  "display_name": "Anna Weber",
+  "role": "member",
+  "allowed_workspaces": ["clients", "finance"],
+  "allowed_customers": ["acme-corp"]
 }
 ```
 
-### 5.3 `GET /ai/graph?workspace_id=finance` (App $\rightarrow$ AI)
-Used by the Frontend to render the interactive Knowledge Graph.
+### 5.3 `GET /ai/graph?workspace_id=finance&customer_id=acme-corp&case_id=case-2026-04` (App $\rightarrow$ AI)
+Used by the Frontend to render the interactive Knowledge Graph, strictly filterable by workspace, customer, and case.
 ```json
 // Response 200 OK
 {
@@ -347,6 +380,8 @@ Used by the Frontend to render the interactive Knowledge Graph.
       "relation": "HAS_PAYMENT_TERMS",
       "file_id": "f_8821",
       "workspace_id": "finance",
+      "customer_id": "acme-corp",
+      "case_id": "case-2026-04",
       "sensitivity": "CONFIDENTIAL",
       "last_decision": "REDACT"
     }
@@ -354,14 +389,17 @@ Used by the Frontend to render the interactive Knowledge Graph.
 }
 ```
 
-### 5.4 `POST /ai/query` (App Offline Simulator $\rightarrow$ AI)
-Invokes the exact same `ORC` pipeline used by the MCP Server over HTTP so the GUI's **Offline UA Playground** works with zero external clients.
+### 5.4 `POST /ai/query` (App / MCP $\rightarrow$ AI)
+Invokes the exact same `ORC` pipeline used by the MCP Server over HTTP, enforcing per-user ACLs, customer/case hard scoping, `VAULT_ONLY` exclusion, and session-consistent anonymization.
 ```json
 // Request
 {
   "query": "What are Acme Corp's payment terms and bank details?",
   "stated_reason": "Summarizing vendor timelines for Monday standup",
-  "workspace_id": "finance"
+  "workspace_id": "finance",
+  "customer_id": "acme-corp",
+  "case_id": "case-2026-04",
+  "session_id": "conv_42"
 }
 
 // Response 200 OK

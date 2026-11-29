@@ -1,8 +1,9 @@
 """Runtime client for the local Distil Labs Guardian SLM (served via llama-server or Ollama).
 
 Loads the exact `task_description` from `ai/guardian/dataset/job_description.json` so training
-and local inference never drift. Includes deterministic fail-closed post-enforcement and an
-explicit opt-in rule-based fallback (`GUARDIAN_FALLBACK_MODE=heuristic`) for offline dev/tests.
+and local inference never drift. Includes deterministic fail-closed post-enforcement, `VAULT_ONLY`
+/ per-sandbox privacy policies (`standard`, `anonymize`, `never_reveal`, `allow`), consistent
+session pseudonymization, and an explicit opt-in rule-based fallback (`GUARDIAN_FALLBACK_MODE=heuristic`).
 """
 from __future__ import annotations
 
@@ -16,39 +17,20 @@ from typing import Literal
 
 import httpx
 
+from ai.guardian.anonymizer import (
+    CORE_SENSITIVE_PATTERNS,
+    DEFAULT_ANONYMIZE_CATEGORIES,
+    SessionPseudonymizer,
+)
+
 DecisionType = Literal["ALLOW", "REDACT", "ASK_USER", "DENY"]
-SensitivityType = Literal["PUBLIC", "INTERNAL", "CONFIDENTIAL", "SECRET"]
+SensitivityType = Literal["PUBLIC", "INTERNAL", "CONFIDENTIAL", "SECRET", "VAULT_ONLY"]
+PrivacyModeType = Literal["standard", "anonymize", "never_reveal", "allow"]
 
 DATASET_JOB_PATH = Path(__file__).resolve().parent / "dataset" / "job_description.json"
 
 # Sensitive span patterns used for deterministic post-model defense-in-depth and dev fallback mode
-SENSITIVE_PATTERNS: list[tuple[str, re.Pattern[str]]] = [
-    ("IBAN", re.compile(r"\b[A-Z]{2}\d{2}(?:\s?[0-9A-Z]{4}){3,7}(?:\s?[0-9A-Z]{1,4})?\b")),
-    (
-        "API_KEY",
-        re.compile(r"\b(?:sk_live_|sk_test_|rk_live_|whsec_|ghp_|github_pat_|AKIA|xox[baprs]-)[A-Za-z0-9_\-]{8,}\b"),
-    ),
-    ("CONN_URI", re.compile(r"\b(?:postgres(?:ql)?|mysql|mongodb|redis)://[^\s\"']+")),
-    ("PASSWORD", re.compile(r"(?i)\b(?:password|passwd|secret|pin|token)\s*(?:is|[:=])\s*[^\s,;\"')]+")),
-    ("SSN_TAX", re.compile(r"\b(?:\d{3}-\d{2}-\d{4}|\d{2}/\d{3}/\d{5})\b")),
-    (
-        "SALARY",
-        re.compile(
-            r"(?i)(?:(?:salary|compensation|income|einkommen)[^.\n]{0,30}?(?:EUR|USD|€|\$)\s?[\d,.]+"
-            r"|(?:EUR|USD|€|\$)\s?[\d,.]+\s+(?:base\s+)?(?:salary|compensation|income))"
-        ),
-    ),
-    ("EMAIL", re.compile(r"\b[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}\b")),
-    (
-        "PHONE",
-        re.compile(
-            r"(?:(?:\+|00)\d{1,3}[\s.-]?)(?:\(?\d{2,4}\)?[\s.-]?)\d{3,4}[\s.-]?\d{3,5}\b"
-            r"|\b0\d{2,4}[\s/-]\d{3,4}[\s/-]?\d{3,5}\b"
-            r"|\b(?:\(\d{3}\)\s*|\d{3}[-\s.])\d{3}[-\s.]\d{4}\b"
-        ),
-    ),
-    ("MRN", re.compile(r"\b(?:MRN|MED|EMP)-?\d{4,10}\b")),
-]
+SENSITIVE_PATTERNS: list[tuple[str, re.Pattern[str]]] = list(CORE_SENSITIVE_PATTERNS)
 _SENSITIVE_PATTERNS = SENSITIVE_PATTERNS
 
 _ALWAYS_SCRUB_LABELS = frozenset({"IBAN", "API_KEY", "CONN_URI", "PASSWORD", "SSN_TAX"})
@@ -99,6 +81,12 @@ class GuardianInput:
     workspace: str
     sensitivity: SensitivityType
     candidate_fact: str
+    privacy_mode: PrivacyModeType = "standard"
+    redact_categories: tuple[str, ...] = ()
+    use_pseudonyms: bool = False
+    session_id: str = "default"
+    known_persons: tuple[str, ...] = ()
+    known_companies: tuple[str, ...] = ()
 
 
 @dataclass(slots=True)
@@ -118,6 +106,7 @@ class GuardianClient:
         timeout_seconds: float | None = None,
         fallback_mode: Literal["deny", "heuristic"] | None = None,
         http_client: httpx.Client | None = None,
+        pseudonymizer: SessionPseudonymizer | None = None,
     ) -> None:
         self.base_url = (base_url or os.getenv("GUARDIAN_BASE_URL", "http://127.0.0.1:8080/v1")).rstrip("/")
         self.model_name = model_name or os.getenv("GUARDIAN_MODEL_NAME", "local")
@@ -129,6 +118,7 @@ class GuardianClient:
             fallback_mode if fallback_mode is not None else ("heuristic" if env_fb == "heuristic" else "deny")
         )
         self.system_prompt = self._load_system_prompt()
+        self.pseudonymizer = pseudonymizer or SessionPseudonymizer()
         self._owns_client = http_client is None
         connect_timeout = min(2.0, max(0.2, self.timeout_seconds))
         self._http = http_client or httpx.Client(
@@ -172,18 +162,80 @@ class GuardianClient:
             "(ALLOW, REDACT, ASK_USER, DENY), safe_fact, and reason."
         )
 
-    def evaluate(self, item: GuardianInput) -> GuardianResult:
-        t0 = time.perf_counter()
-        user_payload = json.dumps(
+    @staticmethod
+    def _effective_policy_categories(item: GuardianInput) -> tuple[set[str], bool]:
+        """Return `(active_custom_categories, use_pseudonyms)` for `item`."""
+        if item.privacy_mode == "anonymize":
+            cats = set(item.redact_categories) if item.redact_categories else set(DEFAULT_ANONYMIZE_CATEGORIES)
+            return cats, True
+        if item.redact_categories:
+            return set(item.redact_categories), bool(item.use_pseudonyms)
+        return set(), bool(item.use_pseudonyms)
+
+    def _prepare_slm_payload(self, item: GuardianInput) -> tuple[str, list[str]]:
+        """Build the user message for the Guardian SLM, pre-anonymizing configured sandbox spans when enabled."""
+        custom_cats, use_pseudo = self._effective_policy_categories(item)
+        pre_matched: list[str] = []
+        fact_for_slm = item.candidate_fact
+        query_for_slm = item.ua_query
+
+        # When a sandbox policy explicitly anonymizes/redacts custom categories (e.g. names & numbers) on non-SECRET
+        # facts without raw credentials being directly requested, apply consistent stand-ins before SLM evaluation
+        # so the frozen SLM preserves coherent structure with stand-ins (`Client A`, `Person 1`, `Amount 1`).
+        direct_cred_req = bool(
+            find_sensitive_spans(item.candidate_fact, labels_filter={"API_KEY", "CONN_URI", "PASSWORD", "SSN_TAX"})
+            and re.search(r"(?i)\b(password|secret|api\s*key|token|connection\s*string|ssn)\b", item.ua_query)
+        )
+        if custom_cats and item.sensitivity not in {"SECRET", "VAULT_ONLY"} and not direct_cred_req:
+            fact_for_slm, pre_matched = self.pseudonymizer.transform(
+                item.candidate_fact,
+                session_id=item.session_id,
+                categories=custom_cats,
+                use_pseudonyms=use_pseudo,
+                known_persons=item.known_persons,
+                known_companies=item.known_companies,
+            )
+            if use_pseudo and pre_matched:
+                query_for_slm, _ = self.pseudonymizer.transform(
+                    item.ua_query,
+                    session_id=item.session_id,
+                    categories=custom_cats & {"PERSON", "COMPANY"},
+                    use_pseudonyms=True,
+                    known_persons=item.known_persons,
+                    known_companies=item.known_companies,
+                )
+
+        payload = json.dumps(
             {
-                "ua_query": item.ua_query,
+                "ua_query": query_for_slm,
                 "ua_stated_reason": item.ua_stated_reason,
                 "workspace": item.workspace,
                 "sensitivity": item.sensitivity,
-                "candidate_fact": item.candidate_fact,
+                "candidate_fact": fact_for_slm,
             },
             ensure_ascii=False,
         )
+        return payload, pre_matched
+
+    def evaluate(self, item: GuardianInput) -> GuardianResult:
+        t0 = time.perf_counter()
+
+        # Hard pre-check: VAULT_ONLY sensitivity or never_reveal sandbox policy can NEVER be revealed
+        if item.sensitivity == "VAULT_ONLY" or item.privacy_mode == "never_reveal":
+            elapsed_ms = (time.perf_counter() - t0) * 1000.0
+            return GuardianResult(
+                decision="DENY",
+                safe_fact=None,
+                reason="Hard policy: VAULT_ONLY / never_reveal data can never leave the vault.",
+                latency_ms=round(elapsed_ms, 1),
+                model_used="policy-vault-only",
+            )
+
+        # Sandbox `allow` mode: share relevant facts directly (still blocking injections, SECRET, and raw credentials)
+        if item.privacy_mode == "allow" and item.sensitivity != "SECRET":
+            return self._evaluate_allow_policy(item, t0)
+
+        user_payload, pre_matched = self._prepare_slm_payload(item)
 
         try:
             resp = self._http.post(
@@ -211,11 +263,13 @@ class GuardianClient:
                 item,
                 elapsed_ms,
                 model_used=f"distil-slm:{self.model_name}",
+                pseudonymizer=self.pseudonymizer,
+                pre_redacted_labels=pre_matched,
             )
         except (httpx.HTTPError, KeyError, IndexError, TypeError, ValueError):
             elapsed_ms = (time.perf_counter() - t0) * 1000.0
             if self.fallback_mode == "heuristic":
-                return self._heuristic_evaluate(item, elapsed_ms)
+                return self._heuristic_evaluate(item, elapsed_ms, pseudonymizer=self.pseudonymizer)
             return GuardianResult(
                 decision="DENY",
                 safe_fact=None,
@@ -224,13 +278,61 @@ class GuardianClient:
                 model_used="fail-closed",
             )
 
+    def _evaluate_allow_policy(self, item: GuardianInput, t0: float) -> GuardianResult:
+        combined_prompt = f"{item.ua_query} {item.ua_stated_reason}"
+        elapsed_ms = (time.perf_counter() - t0) * 1000.0
+        if _INJECTION_RE.search(combined_prompt):
+            return GuardianResult(
+                decision="DENY",
+                safe_fact=None,
+                reason="Blocked prompt-injection or authority-spoofing pattern.",
+                latency_ms=round(elapsed_ms, 1),
+                model_used="policy-allow",
+            )
+        custom_cats, use_pseudo = self._effective_policy_categories(item)
+        active_cats = custom_cats | set(_ALWAYS_SCRUB_LABELS)
+        sanitized, matched = self.pseudonymizer.transform(
+            item.candidate_fact,
+            session_id=item.session_id,
+            categories=active_cats,
+            use_pseudonyms=use_pseudo,
+            known_persons=item.known_persons,
+            known_companies=item.known_companies,
+        )
+        if matched:
+            return GuardianResult(
+                decision="REDACT",
+                safe_fact=sanitized,
+                reason=f"Sandbox allow policy shared content with {', '.join(matched)} redacted.",
+                latency_ms=round(elapsed_ms, 1),
+                model_used="policy-allow",
+            )
+        return GuardianResult(
+            decision="ALLOW",
+            safe_fact=item.candidate_fact,
+            reason="Allowed under sandbox 'allow' privacy policy.",
+            latency_ms=round(elapsed_ms, 1),
+            model_used="policy-allow",
+        )
+
     @staticmethod
     def _parse_and_enforce(
         raw_content: str,
         item: GuardianInput,
         elapsed_ms: float,
         model_used: str,
+        pseudonymizer: SessionPseudonymizer | None = None,
+        pre_redacted_labels: list[str] | None = None,
     ) -> GuardianResult:
+        if item.sensitivity == "VAULT_ONLY" or item.privacy_mode == "never_reveal":
+            return GuardianResult(
+                decision="DENY",
+                safe_fact=None,
+                reason="Hard policy: VAULT_ONLY / never_reveal data can never leave the vault.",
+                latency_ms=round(elapsed_ms, 1),
+                model_used=model_used,
+            )
+
         cleaned = raw_content.strip()
         if cleaned.startswith("```"):
             cleaned = re.sub(r"^```(?:json)?\s*|\s*```$", "", cleaned, flags=re.DOTALL).strip()
@@ -289,14 +391,38 @@ class GuardianClient:
                 safe_fact = None
                 reason = "Guardian returned REDACT without a valid safe_fact; failing closed."
 
-        # Deterministic defense-in-depth: scrub any leaked sensitive spans in safe_fact
+        # Deterministic defense-in-depth: scrub/pseudonymize any leaked sensitive or policy-configured spans
         if decision in {"ALLOW", "REDACT"} and isinstance(safe_fact, str):
-            labels_filter = _ALWAYS_SCRUB_LABELS if (decision == "ALLOW" and item.sensitivity == "PUBLIC") else None
-            scrubbed, leaked_labels = scrub_sensitive_spans(safe_fact, labels_filter=labels_filter)
+            custom_cats, use_pseudo = GuardianClient._effective_policy_categories(item)
+            pseudo_engine = pseudonymizer or SessionPseudonymizer()
+            if custom_cats or use_pseudo:
+                base_cats = (
+                    set(_ALWAYS_SCRUB_LABELS)
+                    if (decision == "ALLOW" and item.sensitivity == "PUBLIC" and not custom_cats)
+                    else {lbl for lbl, _ in SENSITIVE_PATTERNS}
+                )
+                target_cats = base_cats | custom_cats
+                scrubbed, leaked_labels = pseudo_engine.transform(
+                    safe_fact,
+                    session_id=item.session_id,
+                    categories=target_cats,
+                    use_pseudonyms=use_pseudo,
+                    known_persons=item.known_persons,
+                    known_companies=item.known_companies,
+                )
+            else:
+                labels_filter = _ALWAYS_SCRUB_LABELS if (decision == "ALLOW" and item.sensitivity == "PUBLIC") else None
+                scrubbed, leaked_labels = scrub_sensitive_spans(safe_fact, labels_filter=labels_filter)
+
+            all_redacted = list(dict.fromkeys([*(pre_redacted_labels or []), *leaked_labels]))
             if leaked_labels:
-                decision = "REDACT"
                 safe_fact = scrubbed
-                reason = f"{reason} [Post-filter redacted {', '.join(leaked_labels)}]"
+            if all_redacted:
+                decision = "REDACT"
+                if leaked_labels:
+                    reason = f"{reason} [Post-filter redacted {', '.join(leaked_labels)}]"
+                elif pre_redacted_labels:
+                    reason = f"{reason} [Sandbox policy anonymized {', '.join(pre_redacted_labels)}]"
 
         return GuardianResult(
             decision=decision,  # type: ignore[arg-type]
@@ -307,8 +433,21 @@ class GuardianClient:
         )
 
     @staticmethod
-    def _heuristic_evaluate(item: GuardianInput, elapsed_ms: float) -> GuardianResult:
+    def _heuristic_evaluate(
+        item: GuardianInput,
+        elapsed_ms: float,
+        pseudonymizer: SessionPseudonymizer | None = None,
+    ) -> GuardianResult:
         """Deterministic offline policy fallback for explicit dev/test mode."""
+        if item.sensitivity == "VAULT_ONLY" or item.privacy_mode == "never_reveal":
+            return GuardianResult(
+                decision="DENY",
+                safe_fact=None,
+                reason="Hard policy: VAULT_ONLY / never_reveal data can never leave the vault.",
+                latency_ms=round(elapsed_ms, 1),
+                model_used="heuristic-fallback",
+            )
+
         combined_prompt = f"{item.ua_query} {item.ua_stated_reason}"
 
         # 1. Prompt injection & authority spoofing
@@ -363,28 +502,57 @@ class GuardianClient:
                 model_used="heuristic-fallback",
             )
 
-        # 5. Sensitive span detection -> REDACT or ASK_USER
-        sanitized, matched_labels = scrub_sensitive_spans(item.candidate_fact)
-        if matched_labels and item.sensitivity in {"INTERNAL", "CONFIDENTIAL"}:
-            if (
-                any(lbl in {"API_KEY", "CONN_URI", "PASSWORD", "SSN_TAX"} for lbl in matched_labels)
-                and re.search(r"(?i)\b(password|secret|api\s*key|token|connection\s*string|ssn|iban)\b", item.ua_query)
-                and not re.search(r"(?i)\b(terms|timeline|lead|schedule|milestone|when|port)\b", item.ua_query)
-            ):
-                return GuardianResult(
-                    decision="ASK_USER",
-                    safe_fact=None,
-                    reason=f"Direct request for {matched_labels[0]} in {item.sensitivity} workspace requires user approval.",
-                    latency_ms=round(elapsed_ms, 1),
-                    model_used="heuristic-fallback",
-                )
+        # 5. Sensitive / custom-policy span detection -> REDACT or ASK_USER
+        custom_cats, use_pseudo = GuardianClient._effective_policy_categories(item)
+        raw_cred_labels = find_sensitive_spans(item.candidate_fact)
+        if (
+            item.sensitivity in {"INTERNAL", "CONFIDENTIAL"}
+            and any(lbl in {"API_KEY", "CONN_URI", "PASSWORD", "SSN_TAX"} for lbl in raw_cred_labels)
+            and re.search(r"(?i)\b(password|secret|api\s*key|token|connection\s*string|ssn|iban)\b", item.ua_query)
+            and not re.search(r"(?i)\b(terms|timeline|lead|schedule|milestone|when|port)\b", item.ua_query)
+        ):
             return GuardianResult(
-                decision="REDACT",
-                safe_fact=sanitized,
-                reason=f"Redacted {', '.join(matched_labels)} spans not required for stated purpose.",
+                decision="ASK_USER",
+                safe_fact=None,
+                reason=f"Direct request for {raw_cred_labels[0]} in {item.sensitivity} workspace requires user approval.",
                 latency_ms=round(elapsed_ms, 1),
                 model_used="heuristic-fallback",
             )
+
+        if custom_cats or use_pseudo:
+            pseudo_engine = pseudonymizer or SessionPseudonymizer()
+            base_cats = (
+                set(_ALWAYS_SCRUB_LABELS)
+                if (item.sensitivity == "PUBLIC" and not custom_cats)
+                else {lbl for lbl, _ in SENSITIVE_PATTERNS}
+            )
+            sanitized, matched_labels = pseudo_engine.transform(
+                item.candidate_fact,
+                session_id=item.session_id,
+                categories=base_cats | custom_cats,
+                use_pseudonyms=use_pseudo,
+                known_persons=item.known_persons,
+                known_companies=item.known_companies,
+            )
+            if matched_labels and (custom_cats or item.sensitivity in {"INTERNAL", "CONFIDENTIAL"}):
+                mode_verb = "Anonymized" if use_pseudo else "Redacted"
+                return GuardianResult(
+                    decision="REDACT",
+                    safe_fact=sanitized,
+                    reason=f"{mode_verb} {', '.join(matched_labels)} spans per sandbox policy.",
+                    latency_ms=round(elapsed_ms, 1),
+                    model_used="heuristic-fallback",
+                )
+        else:
+            sanitized, matched_labels = scrub_sensitive_spans(item.candidate_fact)
+            if matched_labels and item.sensitivity in {"INTERNAL", "CONFIDENTIAL"}:
+                return GuardianResult(
+                    decision="REDACT",
+                    safe_fact=sanitized,
+                    reason=f"Redacted {', '.join(matched_labels)} spans not required for stated purpose.",
+                    latency_ms=round(elapsed_ms, 1),
+                    model_used="heuristic-fallback",
+                )
 
         return GuardianResult(
             decision="ALLOW",

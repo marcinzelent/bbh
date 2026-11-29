@@ -1,7 +1,8 @@
 """Deterministic Gatekeeping Orchestrator (`ORC`).
 
 Strictly enforces the execution order:
-  Scope Filter -> Hybrid KG Retrieval -> Parallel Per-Fact Guardian Evaluation -> ASK_USER / Audit -> Sanitized Return
+  User ACL & Customer/Case Scope Filter -> Hybrid KG Retrieval (skipping VAULT_ONLY)
+  -> Parallel Per-Fact Guardian + Sandbox Policy Evaluation -> ASK_USER / Persisted Audit -> Sanitized Return
 """
 from __future__ import annotations
 
@@ -17,8 +18,10 @@ from typing import Literal
 
 import httpx
 
+from ai.guardian.anonymizer import SessionPseudonymizer
 from ai.guardian.client import DecisionType, GuardianClient, GuardianInput, GuardianResult
-from ai.kg.store import CandidateFact, KnowledgeGraphStore
+from ai.kg.store import CandidateFact, KnowledgeGraphStore, UserRecord, _norm_scope_id
+from ai.storage.sqlite_store import SQLiteVaultBackend
 
 
 @dataclass(slots=True)
@@ -35,6 +38,8 @@ class FactEvaluation:
     latency_ms: float
     model_used: str
     approval_id: str | None = None
+    customer_id: str | None = None
+    case_id: str | None = None
 
 
 @dataclass(slots=True)
@@ -53,6 +58,9 @@ class PendingApproval:
     sensitivity: str
     candidate_fact: str
     status: Literal["PENDING", "APPROVED", "DENIED", "EXPIRED"] = "PENDING"
+    user_id: str | None = None
+    customer_id: str | None = None
+    case_id: str | None = None
 
 
 @dataclass(slots=True)
@@ -65,6 +73,9 @@ class ApprovalGrant:
     query_norm: str
     reason_norm: str
     expires_at: float
+    user_id: str | None = None
+    customer_id: str | None = None
+    case_id: str | None = None
 
 
 class OrchestratorPipeline:
@@ -74,9 +85,16 @@ class OrchestratorPipeline:
         guardian: GuardianClient | None = None,
         app_base_url: str | None = None,
         approval_ttl_seconds: float | None = None,
+        sqlite_backend: SQLiteVaultBackend | None = None,
     ) -> None:
         self.kg = kg
-        self.guardian = guardian or GuardianClient()
+        self.sqlite_backend = sqlite_backend if sqlite_backend is not None else kg.sqlite_backend
+        self.pseudonymizer = SessionPseudonymizer(sqlite_backend=self.sqlite_backend)
+        self.guardian = guardian or GuardianClient(pseudonymizer=self.pseudonymizer)
+        # Share the persisted pseudonymizer with the Guardian client unless explicitly overridden
+        if self.sqlite_backend is not None and self.guardian.pseudonymizer._sqlite is None:
+            self.guardian.pseudonymizer = self.pseudonymizer
+
         self.app_base_url = (app_base_url or os.getenv("VAULTGRAPH_APP_BASE_URL", "")).rstrip("/")
         self.approval_ttl_seconds = (
             approval_ttl_seconds
@@ -90,23 +108,54 @@ class OrchestratorPipeline:
         self._approved_grants: dict[str, ApprovalGrant] = {}
         self._http = httpx.Client(timeout=2.0)
 
+        if self.sqlite_backend is not None:
+            self._load_persisted_state()
+
+    def _load_persisted_state(self) -> None:
+        assert self.sqlite_backend is not None
+        with self._lock:
+            for ev in reversed(self.sqlite_backend.list_audit_events(limit=250)):
+                self.audit_log.appendleft(ev)
+            for apr in self.sqlite_backend.load_approval_requests():
+                self.pending_approvals[apr["approval_id"]] = PendingApproval(**apr)
+            for gr in self.sqlite_backend.load_approval_grants():
+                self._approved_grants[gr["approval_id"]] = ApprovalGrant(**gr)
+            self._purge_expired_unlocked()
+
     def close(self) -> None:
         self._http.close()
 
+    def clear_runtime_state(self) -> None:
+        with self._lock:
+            self.audit_log.clear()
+            self.pending_approvals.clear()
+            self._approved_grants.clear()
+            self.pseudonymizer.clear()
+            if self.sqlite_backend is not None:
+                self.sqlite_backend.clear_audit_and_approvals()
+
     def _purge_expired_unlocked(self, now: float | None = None) -> None:
         ts = time.time() if now is None else now
+        now_iso = datetime.fromtimestamp(ts, tz=timezone.utc).isoformat()
         for item in self.pending_approvals.values():
             if item.status == "PENDING" and ts >= item.expires_at:
                 item.status = "EXPIRED"
+                if self.sqlite_backend is not None:
+                    self.sqlite_backend.update_approval_status(item.approval_id, "EXPIRED", resolved_at=now_iso)
         expired_grant_ids = [gid for gid, grant in self._approved_grants.items() if ts >= grant.expires_at]
         for gid in expired_grant_ids:
             del self._approved_grants[gid]
+            if self.sqlite_backend is not None:
+                self.sqlite_backend.delete_approval_grant(gid)
 
     def _consume_matching_grant(
         self,
         *,
         cand: CandidateFact,
         agent_client: str,
+        user_id: str | None,
+        customer_id: str | None,
+        case_id: str | None,
         query_norm: str,
         reason_norm: str,
     ) -> bool:
@@ -116,12 +165,17 @@ class OrchestratorPipeline:
                 if (
                     grant.fact_id == cand.fact_id
                     and grant.agent_client == agent_client
+                    and grant.user_id == user_id
                     and grant.workspace_id == cand.workspace_id
+                    and _norm_scope_id(grant.customer_id) == _norm_scope_id(customer_id or cand.customer_id)
+                    and _norm_scope_id(grant.case_id) == _norm_scope_id(case_id or cand.case_id)
                     and grant.sensitivity == cand.sensitivity
                     and grant.query_norm == query_norm
                     and grant.reason_norm == reason_norm
                 ):
                     del self._approved_grants[gid]
+                    if self.sqlite_backend is not None:
+                        self.sqlite_backend.delete_approval_grant(gid)
                     return True
         return False
 
@@ -132,6 +186,11 @@ class OrchestratorPipeline:
         workspace_id: str | None = None,
         top_k: int = 5,
         agent_client: str = "mcp-untrusted-agent",
+        *,
+        customer_id: str | None = None,
+        case_id: str | None = None,
+        session_id: str | None = None,
+        user: UserRecord | None = None,
     ) -> dict:
         request_id = f"req_{uuid.uuid4().hex[:8]}"
         now_dt = datetime.now(timezone.utc)
@@ -140,10 +199,53 @@ class OrchestratorPipeline:
         query_norm = query.strip().lower()
         reason_norm = stated_reason.strip().lower()
 
+        clean_customer = customer_id.strip() if customer_id and customer_id.strip() else None
+        clean_case = case_id.strip() if case_id and case_id.strip() else None
+        effective_user_id = user.user_id if user is not None else None
+        effective_session_id = (
+            session_id.strip()
+            if session_id and session_id.strip()
+            else f"{effective_user_id or agent_client}:{workspace_id or 'global'}"
+        )
+
+        # Pre-retrieval user sandbox / customer authorization check
+        if user is not None:
+            if workspace_id is not None and not user.can_access_workspace(workspace_id):
+                return self._record_empty_or_denied_audit(
+                    request_id=request_id,
+                    timestamp=timestamp,
+                    agent_client=agent_client,
+                    user_id=effective_user_id,
+                    session_id=effective_session_id,
+                    query=query,
+                    stated_reason=stated_reason,
+                    workspace_id=workspace_id,
+                    customer_id=clean_customer,
+                    case_id=clean_case,
+                    access_denied_reason=f"User '{user.user_id}' is not authorized to access sandbox '{workspace_id}'.",
+                )
+            if clean_customer is not None and not user.can_access_customer(clean_customer):
+                return self._record_empty_or_denied_audit(
+                    request_id=request_id,
+                    timestamp=timestamp,
+                    agent_client=agent_client,
+                    user_id=effective_user_id,
+                    session_id=effective_session_id,
+                    query=query,
+                    stated_reason=stated_reason,
+                    workspace_id=workspace_id,
+                    customer_id=clean_customer,
+                    case_id=clean_case,
+                    access_denied_reason=f"User '{user.user_id}' is not authorized to access customer '{clean_customer}'.",
+                )
+
         candidates: list[CandidateFact] = self.kg.retrieve(
             query=query,
             workspace_id=workspace_id,
             top_k=top_k,
+            customer_id=clean_customer,
+            case_id=clean_case,
+            user=user,
         )
 
         # 1. Partition pre-approved candidates from candidates needing Guardian evaluation
@@ -151,6 +253,9 @@ class OrchestratorPipeline:
             self._consume_matching_grant(
                 cand=cand,
                 agent_client=agent_client,
+                user_id=effective_user_id,
+                customer_id=clean_customer,
+                case_id=clean_case,
                 query_norm=query_norm,
                 reason_norm=reason_norm,
             )
@@ -162,6 +267,12 @@ class OrchestratorPipeline:
 
         def _eval_one(idx: int) -> tuple[int, GuardianResult]:
             cand = candidates[idx]
+            ws_rec = self.kg.workspaces.get(cand.workspace_id)
+            p_mode = ws_rec.privacy_mode if ws_rec is not None else "standard"
+            r_cats = tuple(ws_rec.redact_categories) if ws_rec is not None else ()
+            u_pseudo = bool(ws_rec.use_pseudonyms) if ws_rec is not None else False
+            known_persons, known_companies = self.kg.get_known_entities_for_file(cand.file_id)
+
             res = self.guardian.evaluate(
                 GuardianInput(
                     ua_query=query,
@@ -169,11 +280,17 @@ class OrchestratorPipeline:
                     workspace=cand.workspace_id,
                     sensitivity=cand.sensitivity,
                     candidate_fact=cand.fact_text,
+                    privacy_mode=p_mode,
+                    redact_categories=r_cats,
+                    use_pseudonyms=u_pseudo,
+                    session_id=effective_session_id,
+                    known_persons=known_persons,
+                    known_companies=known_companies,
                 )
             )
             return idx, res
 
-        # 2. Evaluate non-preapproved candidate facts in parallel (matches ARCHITECTURE.md Section 3.2)
+        # 2. Evaluate non-preapproved candidate facts in parallel
         if len(eval_indices) == 1:
             idx0, res0 = _eval_one(eval_indices[0])
             guardian_results[idx0] = res0
@@ -191,6 +308,7 @@ class OrchestratorPipeline:
                 remote_decisions[i0] = self._request_app_approval(
                     request_id=request_id,
                     agent_client=agent_client,
+                    user_id=effective_user_id,
                     query=query,
                     stated_reason=stated_reason,
                     cand=candidates[i0],
@@ -202,6 +320,7 @@ class OrchestratorPipeline:
                             self._request_app_approval,
                             request_id=request_id,
                             agent_client=agent_client,
+                            user_id=effective_user_id,
                             query=query,
                             stated_reason=stated_reason,
                             cand=candidates[idx],
@@ -232,6 +351,8 @@ class OrchestratorPipeline:
                         reason="Explicitly approved once by vault owner in GUI.",
                         latency_ms=0.0,
                         model_used="user-approved",
+                        customer_id=cand.customer_id,
+                        case_id=cand.case_id,
                     )
                 )
                 continue
@@ -267,15 +388,20 @@ class OrchestratorPipeline:
                         expires_at=expires_epoch,
                         expires_at_iso=expires_iso,
                         agent_client=agent_client,
+                        user_id=effective_user_id,
                         query=query,
                         stated_reason=stated_reason,
                         workspace_id=cand.workspace_id,
+                        customer_id=clean_customer or cand.customer_id,
+                        case_id=clean_case or cand.case_id,
                         file_id=cand.file_id,
                         sensitivity=cand.sensitivity,
                         candidate_fact=cand.fact_text,
                     )
                     with self._lock:
                         self.pending_approvals[approval_id] = pending
+                        if self.sqlite_backend is not None:
+                            self.sqlite_backend.upsert_approval_request(asdict(pending))
                     pending_prompts.append(
                         {
                             "approval_id": approval_id,
@@ -300,6 +426,8 @@ class OrchestratorPipeline:
                     latency_ms=g_res.latency_ms,
                     model_used=g_res.model_used,
                     approval_id=approval_id,
+                    customer_id=cand.customer_id,
+                    case_id=cand.case_id,
                 )
             )
 
@@ -307,24 +435,94 @@ class OrchestratorPipeline:
             "request_id": request_id,
             "timestamp": timestamp,
             "agent_client": agent_client,
+            "user_id": effective_user_id,
+            "session_id": effective_session_id,
             "query": query,
             "stated_reason": stated_reason,
             "workspace_id": workspace_id,
+            "customer_id": clean_customer,
+            "case_id": clean_case,
             "results": [asdict(ev) for ev in evaluations],
         }
         with self._lock:
             self.audit_log.appendleft(audit_event)
+            if self.sqlite_backend is not None:
+                self.sqlite_backend.insert_audit_event(audit_event)
         self._push_audit_webhook(audit_event)
 
         return {
             "request_id": request_id,
+            "user_id": effective_user_id,
+            "session_id": effective_session_id,
+            "customer_id": clean_customer,
+            "case_id": clean_case,
             "answer_facts": answer_facts,
             "pending_approvals": pending_prompts,
             "evaluations": [asdict(ev) for ev in evaluations],
         }
 
+    def _record_empty_or_denied_audit(
+        self,
+        *,
+        request_id: str,
+        timestamp: str,
+        agent_client: str,
+        user_id: str | None,
+        session_id: str,
+        query: str,
+        stated_reason: str,
+        workspace_id: str | None,
+        customer_id: str | None,
+        case_id: str | None,
+        access_denied_reason: str,
+    ) -> dict:
+        denied_ev = FactEvaluation(
+            fact_id="acl_denied",
+            edge_id=None,
+            node_ids=[],
+            file_id="",
+            workspace_id=workspace_id or "",
+            sensitivity="RESTRICTED",
+            decision="DENY",
+            safe_fact=None,
+            reason=access_denied_reason,
+            latency_ms=0.0,
+            model_used="user-acl",
+            customer_id=customer_id,
+            case_id=case_id,
+        )
+        audit_event = {
+            "request_id": request_id,
+            "timestamp": timestamp,
+            "agent_client": agent_client,
+            "user_id": user_id,
+            "session_id": session_id,
+            "query": query,
+            "stated_reason": stated_reason,
+            "workspace_id": workspace_id,
+            "customer_id": customer_id,
+            "case_id": case_id,
+            "results": [asdict(denied_ev)],
+        }
+        with self._lock:
+            self.audit_log.appendleft(audit_event)
+            if self.sqlite_backend is not None:
+                self.sqlite_backend.insert_audit_event(audit_event)
+        self._push_audit_webhook(audit_event)
+        return {
+            "request_id": request_id,
+            "user_id": user_id,
+            "session_id": session_id,
+            "customer_id": customer_id,
+            "case_id": case_id,
+            "answer_facts": [],
+            "pending_approvals": [],
+            "evaluations": [asdict(denied_ev)],
+        }
+
     def resolve_approval(self, approval_id: str, approve: bool) -> dict:
         now = time.time()
+        now_iso = datetime.fromtimestamp(now, tz=timezone.utc).isoformat()
         with self._lock:
             self._purge_expired_unlocked(now)
             if approval_id not in self.pending_approvals:
@@ -336,21 +534,31 @@ class OrchestratorPipeline:
                 raise ValueError(f"Approval request was already resolved ({item.status}): {approval_id}")
 
             item.status = "APPROVED" if approve else "DENIED"
+            if self.sqlite_backend is not None:
+                self.sqlite_backend.update_approval_status(approval_id, item.status, resolved_at=now_iso)
             if approve:
-                self._approved_grants[approval_id] = ApprovalGrant(
+                grant = ApprovalGrant(
                     approval_id=approval_id,
                     fact_id=item.fact_id,
                     agent_client=item.agent_client,
+                    user_id=item.user_id,
                     workspace_id=item.workspace_id,
+                    customer_id=item.customer_id,
+                    case_id=item.case_id,
                     sensitivity=item.sensitivity,
                     query_norm=item.query.strip().lower(),
                     reason_norm=item.stated_reason.strip().lower(),
                     expires_at=now + self.approval_ttl_seconds,
                 )
+                self._approved_grants[approval_id] = grant
+                if self.sqlite_backend is not None:
+                    self.sqlite_backend.upsert_approval_grant(asdict(grant))
             return asdict(item)
 
     def get_recent_audit_events(self, limit: int = 50) -> list[dict]:
         with self._lock:
+            if self.sqlite_backend is not None:
+                return self.sqlite_backend.list_audit_events(limit=limit)
             return list(self.audit_log)[:limit]
 
     def list_pending_approvals(self) -> list[dict]:
@@ -370,6 +578,7 @@ class OrchestratorPipeline:
         self,
         request_id: str,
         agent_client: str,
+        user_id: str | None,
         query: str,
         stated_reason: str,
         cand: CandidateFact,
@@ -382,9 +591,12 @@ class OrchestratorPipeline:
                 json={
                     "request_id": request_id,
                     "agent_client": agent_client,
+                    "user_id": user_id,
                     "query": query,
                     "stated_reason": stated_reason,
                     "workspace_id": cand.workspace_id,
+                    "customer_id": cand.customer_id,
+                    "case_id": cand.case_id,
                     "file_id": cand.file_id,
                     "sensitivity": cand.sensitivity,
                     "candidate_fact": cand.fact_text,

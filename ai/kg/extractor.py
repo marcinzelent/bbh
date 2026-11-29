@@ -59,8 +59,9 @@ _KV_LINE_RE = re.compile(
 _PROSE_REL_RE = re.compile(
     r"\b([A-Z][A-Za-z0-9&._()-]*(?:\s+[A-Z0-9][A-Za-z0-9&._()-]*){0,4})\s+"
     r"(is led by|uses|utilizes|payable on|are payable on|has a base salary of|requires|connects to|"
-    r"rotates every|reported|scheduled for|targets|managing|committed to|operates on|operating on|"
-    r"outlines|unlocks|eliminates)\s+"
+    r"rotates every|reported|scheduled for|targets|managing|manages|committed to|operates on|operating on|"
+    r"outlines|unlocks|eliminates|owns|provides|hosts|integrates with|depends on|located at|"
+    r"headquartered in|governed by|audited by|advised by)\s+"
     r"([^.;\n]{3,160})"
 )
 
@@ -69,14 +70,16 @@ _ORG_RE = re.compile(
     r"\b("
     r"(?:Technische\s+Universit[äa]t|University\s+of)\s+[A-Z][A-Za-zäöüÄÖÜß]+(?:\s+[A-Z][A-Za-zäöüÄÖÜß]+){0,3}"
     r"|TU\s+[A-Z][A-Za-zäöüÄÖÜß]+"
-    r"|[A-Z][A-Za-z0-9&.-]+(?:\s+[A-Z][A-Za-z0-9&.-]+){0,3}\s+(?:GmbH|Corp|Inc|LLC|AG|Ltd|Subscription|University|Commission|College)"
+    r"|[A-Z][A-Za-z0-9&.-]+(?:\s+[A-Z][A-Za-z0-9&.-]+){0,3}\s+(?:GmbH|Corp|Inc|LLC|AG|SE|KG|Ltd|Subscription|University|Commission|College)"
     r")\b"
 )
-_PROJECT_RE = re.compile(r"\b((?:Project|Team|Workspace)\s+[A-Z][A-Za-z0-9_-]+)\b")
+_PROJECT_RE = re.compile(r"\b((?:Project|Team|Workspace|Case|Matter)\s+[A-Z0-9][A-Za-z0-9_-]+)\b")
 _SERVICE_RE = re.compile(r"\b([a-z][a-z0-9]+-(?:service|db|api|worker|cluster|gateway))\b")
 _TITLED_PERSON_RE = re.compile(
-    r"\b(?:Dr\.|Prof\.|CFO|CEO|CTO|Principal Engineer|Senior Engineer)\s+"
-    r"([A-Z][a-zäöüß]{2,}(?:\s+[A-Z][a-zäöüß]{2,}){1,2})\b"
+    r"\b(?:Dr\.|Prof\.|Mr\.|Ms\.|Mrs\.|Herr|Frau|"
+    r"(?:CFO|CEO|CTO|CISO|COO|DPO)(?:\s+Contact:?)?|Contact:|"
+    r"Principal Engineer|Senior Engineer|Staff Engineer|VP(?:\s+of\s+[A-Z][a-z]+)?)\s+"
+    r"([A-Z][a-zäöüß]{2,}(?:\s+[A-Z][a-zäöüß-]{2,}){1,2})\b"
 )
 _THREE_NAME_PERSON_RE = re.compile(
     r"\b([A-Z][a-zäöüß]{2,}\s+[A-Z][a-zäöüß]{2,}\s+[A-Z][a-zäöüß]{2,})\b"
@@ -722,6 +725,43 @@ def _try_format_table_block(lines: list[str]) -> str | None:
     return f"{key_col}: {' — '.join(joined[1:])}"
 
 
+def _try_format_markdown_pipe_table(lines: list[str]) -> list[str] | None:
+    """Convert Markdown pipe tables (`| Col1 | Col2 |`) into clean `Key: Header=Val` blocks."""
+    if len(lines) < 2 or not all("|" in ln for ln in lines):
+        return None
+    parsed_rows: list[list[str]] = []
+    has_separator = False
+    for ln in lines:
+        stripped = ln.strip().strip("|")
+        cells = [c.strip() for c in stripped.split("|")]
+        if cells and all(re.fullmatch(r":?-{2,}:?", c) for c in cells if c):
+            has_separator = True
+            continue
+        if any(cells):
+            parsed_rows.append(cells)
+    if not has_separator or len(parsed_rows) < 2:
+        return None
+    headers = parsed_rows[0]
+    out: list[str] = []
+    for row in parsed_rows[1:]:
+        non_empty = [c for c in row if c]
+        if len(non_empty) >= 2:
+            if len(headers) >= 2 and len(non_empty) > 2:
+                key = row[0] or non_empty[0]
+                pairs = [
+                    f"{headers[i]}={row[i]}" if (i < len(headers) and headers[i]) else row[i]
+                    for i in range(1, len(row))
+                    if row[i]
+                ]
+                if pairs:
+                    out.append(f"{key}: {' — '.join(pairs)}")
+                    continue
+            out.append(f"{non_empty[0]}: {' — '.join(non_empty[1:])}")
+        elif len(non_empty) == 1:
+            out.append(non_empty[0])
+    return out or None
+
+
 def normalize_document_text(text: str) -> str:
     """Clean zero-width characters, stitch cross-page wraps, reconstruct layout tables, and unwrap hard PDF line breaks."""
     cleaned = re.sub(r"[\u200b\u200c\u200d\ufeff]", "", text).replace("\r\n", "\n").replace("\r", "\n")
@@ -744,10 +784,15 @@ def normalize_document_text(text: str) -> str:
             and not re.search(r"\|\s*VAT\s+[A-Z0-9]+\s+Page\s+\d+\s+of\s+\d+\s*$", ln)
             and not (
                 len(raw_lines) == 1
-                and re.match(r"^[A-Z0-9 .,&'-]{4,}\s{4,}(?:PUBLIC|INTERNAL|CONFIDENTIAL|SECRET)\s*$", ln.strip())
+                and re.match(r"^[A-Z0-9 .,&'-]{4,}\s{4,}(?:PUBLIC|INTERNAL|CONFIDENTIAL|SECRET|VAULT_ONLY)\s*$", ln.strip())
             )
         ]
         if not raw_lines:
+            continue
+
+        md_pipe = _try_format_markdown_pipe_table(raw_lines)
+        if md_pipe is not None:
+            normalized_blocks.extend(md_pipe)
             continue
 
         split_kv = _try_split_meta_kv_grid(raw_lines)

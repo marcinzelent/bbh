@@ -5,25 +5,21 @@ Supports:
 2. Built-in zero-dependency MCP JSON-RPC 2.0 `stdio` transport so Claude Desktop, Cursor, or any
    local MCP client works immediately out of the box without extra dependencies.
 
-Architecture note (single-writer / single-approval store):
-  By default, the MCP server proxies over localhost HTTP to the running `ai.api.app` service
-  (`VAULTGRAPH_AI_URL`, default `http://127.0.0.1:8001`) so `kg_state.json`, live GUI graph
-  highlights, and `ASK_USER` approvals share one authoritative process.
-  Read-only standalone in-process mode is only used when an explicit `orchestrator` instance is
-  injected (e.g. unit tests) or `VAULTGRAPH_MCP_STANDALONE=true` is set.
+Supports per-user identity (`VAULTGRAPH_USER_TOKEN`), customer/case hard scoping (`customer_id`,
+`case_id`), and session-consistent pseudonymization (`session_id`).
 """
 from __future__ import annotations
 
 import json
 import os
 import sys
-from pathlib import Path
+import uuid
 from typing import Any
 
 import httpx
 
 from ai.guardian.client import GuardianClient
-from ai.kg.store import KnowledgeGraphStore
+from ai.kg.store import KnowledgeGraphStore, UserRecord, default_storage_path
 from ai.orchestrator.pipeline import OrchestratorPipeline
 
 MCP_PROTOCOL_VERSION = "2024-11-05"
@@ -34,8 +30,8 @@ TOOL_DEFINITIONS: list[dict[str, Any]] = [
     {
         "name": "list_workspaces",
         "description": (
-            "List available local VaultGraph workspaces/sandboxes enabled for MCP access, "
-            "including their high-level description and default sensitivity tier."
+            "List available local VaultGraph workspaces/sandboxes enabled for MCP access for the "
+            "current user, including their description, sensitivity tier, and privacy mode."
         ),
         "inputSchema": {
             "type": "object",
@@ -47,8 +43,8 @@ TOOL_DEFINITIONS: list[dict[str, Any]] = [
         "name": "query_knowledge_graph",
         "description": (
             "Query the user's private VaultGraph Knowledge Graph. Raw files are never exposed; "
-            "each candidate fact is evaluated locally by the VaultGraph Guardian SLM for relevance "
-            "and sensitivity before being returned, redacted, or escalated for user approval."
+            "results are strictly scoped to the requested workspace/customer/case and evaluated "
+            "by the local VaultGraph Guardian SLM and sandbox privacy policy before returning."
         ),
         "inputSchema": {
             "type": "object",
@@ -64,6 +60,18 @@ TOOL_DEFINITIONS: list[dict[str, Any]] = [
                 "workspace_id": {
                     "type": "string",
                     "description": "Optional target workspace ID from list_workspaces().",
+                },
+                "customer_id": {
+                    "type": "string",
+                    "description": "Optional customer/client ID to hard-scope retrieval exclusively to that client.",
+                },
+                "case_id": {
+                    "type": "string",
+                    "description": "Optional case/matter ID to hard-scope retrieval exclusively to that case.",
+                },
+                "session_id": {
+                    "type": "string",
+                    "description": "Optional conversation session ID for consistent anonymization stand-ins.",
                 },
             },
             "required": ["query", "stated_reason"],
@@ -81,6 +89,8 @@ class VaultGraphMCPDispatcher:
         orchestrator: OrchestratorPipeline | None = None,
         ai_service_url: str | None = None,
         agent_client: str | None = None,
+        user_token: str | None = None,
+        session_id: str | None = None,
     ) -> None:
         standalone = os.getenv("VAULTGRAPH_MCP_STANDALONE", "").strip().lower() in {"1", "true", "yes"}
         self._allow_workbench_fallback = False
@@ -92,8 +102,7 @@ class VaultGraphMCPDispatcher:
             self.orchestrator = None
         elif standalone:
             self.ai_service_url = ""
-            kg_path = Path(os.getenv("VAULTGRAPH_KG_PATH", "./data/kg_state.json"))
-            kg = KnowledgeGraphStore(storage_path=kg_path)
+            kg = KnowledgeGraphStore(storage_path=default_storage_path())
             self.orchestrator = OrchestratorPipeline(kg=kg, guardian=GuardianClient())
         else:
             env_url = os.getenv("VAULTGRAPH_AI_URL", "").strip()
@@ -103,15 +112,33 @@ class VaultGraphMCPDispatcher:
 
         configured_client = (agent_client or os.getenv("VAULTGRAPH_MCP_CLIENT_NAME", "")).strip()
         self.agent_client = configured_client[:128] if configured_client else "mcp-client"
+        self.user_token = (user_token if user_token is not None else os.getenv("VAULTGRAPH_USER_TOKEN", "")).strip()
+        self.default_session_id = (session_id or f"mcp_{uuid.uuid4().hex[:10]}").strip()
         self._http = httpx.Client(timeout=httpx.Timeout(30.0, connect=2.0))
 
     def close(self) -> None:
         self._http.close()
 
+    def _resolve_inprocess_user(self) -> UserRecord | None:
+        assert self.orchestrator is not None
+        req_auth = os.getenv("VAULTGRAPH_REQUIRE_USER_AUTH", "").strip().lower() in {"1", "true", "yes", "on"}
+        if self.user_token:
+            user = self.orchestrator.kg.authenticate_user_token(self.user_token)
+            if user is None:
+                raise PermissionError("Invalid or inactive VAULTGRAPH_USER_TOKEN.")
+            return user
+        if req_auth:
+            raise PermissionError("User authentication is required (set VAULTGRAPH_USER_TOKEN).")
+        return None
+
     def _proxy_json(self, method: str, path: str, *, timeout: float | None = None, **kwargs: Any) -> dict[str, Any]:
         req_kwargs = dict(kwargs)
         if timeout is not None:
             req_kwargs["timeout"] = timeout
+        if self.user_token:
+            headers = dict(req_kwargs.get("headers") or {})
+            headers["X-VaultGraph-User-Token"] = self.user_token
+            req_kwargs["headers"] = headers
         try:
             resp = self._http.request(method, f"{self.ai_service_url}{path}", **req_kwargs)
             resp.raise_for_status()
@@ -131,8 +158,7 @@ class VaultGraphMCPDispatcher:
             ) from primary_exc
         except httpx.HTTPError as exc:
             raise RuntimeError(
-                f"VaultGraph AI service unreachable at {self.ai_service_url}. "
-                f"Start `python -m ai.api.app` or set VAULTGRAPH_AI_URL ({exc})."
+                f"VaultGraph AI service request failed at {self.ai_service_url}{path}: {exc}"
             ) from exc
 
     def list_workspaces(self) -> dict[str, Any]:
@@ -140,14 +166,19 @@ class VaultGraphMCPDispatcher:
             return self._proxy_json("GET", "/ai/workspaces", params={"mcp_only": "true"}, timeout=5.0)
         assert self.orchestrator is not None
         self.orchestrator.kg.load()
-        return {"workspaces": self.orchestrator.kg.list_mcp_workspaces()}
+        user = self._resolve_inprocess_user()
+        return {"workspaces": self.orchestrator.kg.list_mcp_workspaces(user=user)}
 
     def query_knowledge_graph(
         self,
         query: str,
         stated_reason: str,
         workspace_id: str | None = None,
+        customer_id: str | None = None,
+        case_id: str | None = None,
+        session_id: str | None = None,
     ) -> dict[str, Any]:
+        eff_session = (session_id or self.default_session_id).strip()
         if self.ai_service_url:
             raw = self._proxy_json(
                 "POST",
@@ -156,17 +187,25 @@ class VaultGraphMCPDispatcher:
                     "query": query,
                     "stated_reason": stated_reason,
                     "workspace_id": workspace_id,
+                    "customer_id": customer_id,
+                    "case_id": case_id,
+                    "session_id": eff_session,
                     "agent_client": self.agent_client,
                 },
             )
         else:
             assert self.orchestrator is not None
             self.orchestrator.kg.load()
+            user = self._resolve_inprocess_user()
             raw = self.orchestrator.query(
                 query=query,
                 stated_reason=stated_reason,
                 workspace_id=workspace_id,
                 agent_client=self.agent_client,
+                customer_id=customer_id,
+                case_id=case_id,
+                session_id=eff_session,
+                user=user,
             )
 
         # NEVER return denied raw facts, internal file paths, or `approval_id` capabilities to the Untrusted Agent
@@ -183,6 +222,7 @@ class VaultGraphMCPDispatcher:
         ]
         return {
             "request_id": raw["request_id"],
+            "session_id": raw.get("session_id", eff_session),
             "approved_facts": raw["answer_facts"],
             "pending_user_approvals": sanitized_pending,
             "redacted_count": sum(1 for ev in raw.get("evaluations", []) if ev["decision"] == "REDACT"),
@@ -212,7 +252,7 @@ class VaultGraphMCPDispatcher:
                 "result": {
                     "protocolVersion": MCP_PROTOCOL_VERSION,
                     "capabilities": {"tools": {}},
-                    "serverInfo": {"name": "vaultgraph-mcp", "version": "0.1.0"},
+                    "serverInfo": {"name": "vaultgraph-mcp", "version": "0.2.0"},
                 },
             }
 
@@ -235,6 +275,9 @@ class VaultGraphMCPDispatcher:
                         query=str(args["query"]),
                         stated_reason=str(args["stated_reason"]),
                         workspace_id=args.get("workspace_id"),
+                        customer_id=args.get("customer_id"),
+                        case_id=args.get("case_id"),
+                        session_id=args.get("session_id"),
                     )
                 else:
                     return {
@@ -301,12 +344,22 @@ def run_mcp_server() -> None:
             return json.dumps(dispatcher.list_workspaces(), indent=2, ensure_ascii=False)
 
         @mcp.tool()
-        def query_knowledge_graph(query: str, stated_reason: str, workspace_id: str | None = None) -> str:
+        def query_knowledge_graph(
+            query: str,
+            stated_reason: str,
+            workspace_id: str | None = None,
+            customer_id: str | None = None,
+            case_id: str | None = None,
+            session_id: str | None = None,
+        ) -> str:
             """Query private VaultGraph facts gated by the local Distil Labs Guardian SLM."""
             res = dispatcher.query_knowledge_graph(
                 query=query,
                 stated_reason=stated_reason,
                 workspace_id=workspace_id,
+                customer_id=customer_id,
+                case_id=case_id,
+                session_id=session_id,
             )
             return json.dumps(res, indent=2, ensure_ascii=False)
 
