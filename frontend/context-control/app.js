@@ -24,7 +24,7 @@
     dateRange: '7', auditStatus: 'all', auditAgent: 'all', auditActor: 'all', chatDraft: '', chatSource: '', busy: false,
     document: null, modal: '', voice: null, voicePending: false, fileId: '', file: null, fileError: '', fileView: 'preview',
     evidence: null, editMode: false, proposals: new Map(), chatAttachments: [], folderId: '', folder: null, upload: null,
-    libraryTab: 'files', libraryContext: '', workspaceError: '', checked: '', reading: false, writing: false, resourceRequest: 0
+    libraryContext: '', workspaceError: '', checked: '', reading: false, writing: false, resourceRequest: 0
   };
   const pages = { file: 'File', folder: 'Folder', home: 'Home', library: 'Context library', history: 'Chat history', dashboard: 'Dashboard', connections: 'Connections' };
   const levelLabels = { low: 'Low', medium: 'Medium', high: 'High' };
@@ -36,7 +36,11 @@
     layers: '<path d="m12 3 9 5-9 5-9-5 9-5ZM3 12l9 5 9-5M3 16l9 5 9-5"/>',
     library: '<rect x="4" y="4" width="16" height="16" rx="3"/><path d="M9 4v16m4-11h4m-4 4h4"/>',
     chat: '<path d="M7 18 4 20v-4a4 4 0 0 1-1-2.7V8a4 4 0 0 1 4-4h10a4 4 0 0 1 4 4v6a4 4 0 0 1-4 4H7Z"/><path d="M8 10.8h.01m4-.0h.01m4-.0h.01" stroke-width="2.8"/>',
+    'chat-bubble': '<path d="M20 11.5a7.5 7.5 0 0 1-11.2 6.5L4 19l1.2-4.2A7.5 7.5 0 1 1 20 11.5Z"/>',
     dashboard: '<rect x="3" y="3" width="7" height="7" rx="1.2"/><rect x="14" y="3" width="7" height="7" rx="1.2"/><rect x="14" y="14" width="7" height="7" rx="1.2"/><rect x="3" y="14" width="7" height="7" rx="1.2"/>',
+    bars: '<rect x="4" y="13" width="3.5" height="7" rx="1"/><rect x="10.25" y="9" width="3.5" height="11" rx="1"/><rect x="16.5" y="4" width="3.5" height="16" rx="1"/>',
+    inbox: '<path d="M4 13h4l1.6 2.5h4.8L16 13h4"/><path d="M5.4 5.8A2 2 0 0 1 7.2 4.5h9.6a2 2 0 0 1 1.8 1.3L21 13v5a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-5l2.4-7.2Z"/>',
+    'ai-brain': '<path d="M9.5 4a3.5 3.5 0 0 0-3.4 4.3A3.5 3.5 0 0 0 4.5 11.5a3.5 3.5 0 0 0 1.8 3.1A3.3 3.3 0 0 0 9.5 19h1V4h-1Z"/><path d="M14.5 4a3.5 3.5 0 0 1 3.4 4.3 3.5 3.5 0 0 1 1.6 3.2 3.5 3.5 0 0 1-1.8 3.1A3.3 3.3 0 0 1 14.5 19h-1V4h1Z"/>',
     plug: '<path d="M9 3v5m6-5v5M6 8h12v3a6 6 0 0 1-6 6v4m0-4a6 6 0 0 1-6-6V8Z"/>',
     shield: '<path d="M12 22s7.5-3.8 7.5-10V5L12 2 4.5 5v7c0 6.2 7.5 10 7.5 10Z"/><path d="m9 12 2 2 4-4"/>',
     lock: '<rect x="5" y="10" width="14" height="11" rx="2"/><path d="M8 10V7a4 4 0 0 1 8 0v3m-4 5v2"/>',
@@ -118,7 +122,7 @@
   const vault = window.ContextFileLibrary({
     attachments, icon, e, button, options, fileSize, download, modal, formError, toast, render,
     workspace: () => historyKey, docs: () => state.docs, writable: () => can('writeDocuments'),
-    tab: () => ui.libraryTab, contextId: () => ui.libraryContext,
+    exportable: () => can('exportContext'), contextId: () => ui.libraryContext,
     viewing: () => ui.page === 'library' && (!gateway || Boolean(state.account))
   });
   let snapshotRequest = 0;
@@ -240,8 +244,8 @@
       </button>
       <button type="button" class="sidebar-search" data-action="search" aria-label="Search context" title="Search context">${icon('search', 17)}<span>Search</span><kbd>⌘ K</kbd></button>
       <nav class="primary-nav" aria-label="Main navigation">
-        <p>Workspace</p>${nav('home', 'home')}${nav('library', modern ? 'folder' : 'library')}${nav('history', modern ? 'chat' : 'clock')}
-        <p>Admin</p>${can('viewActivity') ? nav('dashboard', 'dashboard') : ''}${nav('connections', modern ? 'link' : 'plug')}
+        <p>Workspace</p>${nav('home', 'home')}${nav('library', modern ? 'folder' : 'library')}${nav('history', modern ? 'chat-bubble' : 'clock')}
+        <p>Admin</p>${can('viewActivity') ? nav('dashboard', modern ? 'bars' : 'dashboard') : ''}${nav('connections', modern ? 'link' : 'plug')}
       </nav>
       <div class="sidebar-bottom">
         <div class="local-status"><span class="local-icon">${icon('shield', 16)}</span><span><strong>Local workspace</strong><small><i class="${gateway && ui.workspaceError ? 'status-error' : ''}"></i> ${gateway ? backendStatus() : 'On this device'}</small></span></div>
@@ -261,41 +265,14 @@
 
   function library() {
     vault.sync();
-    const files = ui.libraryTab === 'files';
-    const add = files ? button('vault-add', 'Add files', 'plus', 'vault-primary') : button('new', 'New context file', 'plus', 'vault-primary');
-    return `<section class="vault-page">${heading('Context library', 'Your files and knowledge, stored locally.', can('writeDocuments') ? add : '')}
-      <nav class="vault-tabs" aria-label="Context library">
-        <a href="#library"${files ? ' aria-current="page"' : ''}>Files</a>
-        <a href="#library/context"${files ? '' : ' aria-current="page"'}>Context</a>
-      </nav>
+    if (ui.libraryContext) {
+      return `<section class="vault-page">${heading('Context library', 'Your files and knowledge, stored locally.')}
+        <div class="vault-context">${vault.extracted()}</div>
+      </section>`;
+    }
+    return `<section class="vault-page">${heading('Context library', 'Your files and knowledge, stored locally.', can('writeDocuments') ? button('vault-add', 'Add files', 'plus', 'vault-primary') : '')}
       <input type="file" id="vault-picker" multiple hidden>
-      ${files ? vault.explorer() : `<div class="vault-context">${ui.libraryContext ? '' : contextLibrary()}${vault.extracted()}</div>`}
-    </section>`;
-  }
-
-  function contextLibrary() {
-    const masterEditor = can('writeDocuments') && state.docs.length > 0;
-    return `${can('exportContext') ? `<section class="vault-master" aria-labelledby="master-title">
-      ${icon('layers', 27)}<div><h2 id="master-title">Full context</h2><p>CONTEXT.md · ${plural(state.docs.length, 'document', 'documents')}</p></div>
-      <div class="vault-master-actions">
-        ${button('master', 'Open', 'file', 'vault-secondary', 'aria-label="Open full context"')}
-        ${masterEditor ? iconButton('master-ai', 'sparkles', 'Edit full context with AI') : ''}
-        ${iconButton('copy-master', 'copy', 'Copy full context')}${iconButton('download-master', 'download', 'Download full context')}
-      </div>
-    </section>` : ''}
-    <section class="vault-context-section" aria-labelledby="files-title">
-      <header><h2 id="files-title">Context documents</h2><span>${state.docs.length}</span></header>
-      <div class="vault-context-tools">
-        ${button('search', 'Search context', 'search', 'vault-secondary')}
-        ${state.suggestions.length ? button('updates', `Review updates (${state.suggestions.length})`, 'sparkles', 'vault-secondary') : ''}
-        <label class="select-control"><select id="sensitivity-filter" aria-label="Filter by sensitivity">${options([['all', 'All levels'], ...levelOptions()], ui.sensitivity)}</select>${icon('down', 13)}</label>
-        <label class="select-control"><select id="sort" aria-label="Sort context files">${options([['workspace', 'File order'], ['updated', 'Last updated'], ['name', 'Name A–Z'], ['sensitivity', 'Sensitivity']], ui.sort)}</select>${icon('down', 13)}</label>
-      </div>
-      ${fileResults()}
-      ${gateway && state.account ? `<div class="source-status">
-        <span>${icon('clock', 14)}${state.checkedAt ? `Source review · ${ago(state.checkedAt).toLowerCase()}` : 'Source review pending'}</span>
-        ${can('writeDocuments') ? actionLink('check-sources', 'Review sources') : ''}
-      </div>` : ''}
+      ${vault.explorer()}
     </section>`;
   }
 
@@ -305,21 +282,7 @@
     return Object.hasOwn(palette, doc.id) ? palette[doc.id] : accents[state.docs.indexOf(doc) % accents.length];
   }
 
-  function fileResults() {
-    const docs = state.docs.filter(doc => ui.sensitivity === 'all' || doc.level === ui.sensitivity);
-    if (ui.sort === 'updated') docs.sort((a, b) => b.updated.localeCompare(a.updated));
-    if (ui.sort === 'name') docs.sort((a, b) => a.title.localeCompare(b.title, 'en'));
-    if (ui.sort === 'sensitivity') docs.sort((a, b) => api.levels.indexOf(a.level) - api.levels.indexOf(b.level));
-    if (!docs.length) return '<p class="vault-empty">No context documents match these filters.</p>';
-    return `<ul class="vault-context-list">${docs.map(doc => `<li>
-      <a href="#file/${encodeURIComponent(doc.id)}">${icon('file', 22)}<span><strong>${e(doc.title)}</strong><small>${e(doc.name)}</small></span>
-        <span class="vault-sensitivity">${e(levelLabels[doc.level])}</span>${icon('chevron', 16)}</a>
-      <a class="vault-context-folder" href="${folderLink(doc.id)}" aria-label="${e(`Open ${doc.title} folder`)}" title="Open related files">${icon('folder', 20)}</a>
-    </li>`).join('')}</ul>`;
-  }
-
-  const folderLink = id => `#folder/${encodeURIComponent(id)}`;
-  const libraryBack = () => `<a class="file-back" href="#library/context">${icon('back', 15)} Context library</a>`;
+  const libraryBack = (folderId = '') => `<a class="file-back" href="#library"${folderId ? ` data-action="vault-back-folder" data-id="${e(folderId)}"` : ''}>${icon('back', 15)} Context library</a>`;
 
   const folderMark = doc => `<span class="folder-picker-mark tone-${doc ? folderTone(doc) : 'ink'}" aria-hidden="true"><span class="cover-art"></span>${icon(doc ? 'folder' : 'layers', 17)}</span>`;
 
@@ -786,8 +749,7 @@
       try { id = decodeURIComponent(encoded); } catch { id = ''; }
     }
     const next = libraryContext ? 'library' : id ? kind : !['file', 'folder'].includes(hash) && Object.hasOwn(pages, hash) ? hash : 'home';
-    const libraryTab = libraryContext ? 'context' : 'files';
-    const moved = next !== ui.page || (next === 'library' && (ui.libraryTab !== libraryTab || ui.libraryContext !== originalId)) || (next === 'file' && id !== ui.fileId) || (next === 'folder' && id !== ui.folderId);
+    const moved = next !== ui.page || (next === 'library' && ui.libraryContext !== originalId) || (next === 'file' && id !== ui.fileId) || (next === 'folder' && id !== ui.folderId);
     if (moved) {
       stopVoice(true);
       ui.chatDraft = '';
@@ -796,7 +758,6 @@
       ui.editMode = false;
     }
     ui.page = next;
-    ui.libraryTab = libraryTab;
     ui.libraryContext = originalId;
     setMenu(false);
     ui.fileId = next === 'file' ? id : '';
@@ -989,7 +950,7 @@
   function filePage() {
     const doc = activeFile();
     const folder = docById(ui.fileId);
-    const back = folder ? `<a class="file-back" href="${folderLink(folder.id)}">${icon('back', 15)} ${e(folder.title)} folder</a>` : libraryBack();
+    const back = libraryBack(ui.fileId === 'master' ? ':all' : folder?.id);
     if (!doc) return `${back}<section class="panel reader-loading" role="status">${e(ui.fileError || 'Loading context file…')}</section>`;
     const master = doc.id === 'master';
     const evidence = evidenceForChat();
@@ -1358,6 +1319,7 @@
 
   const actions = {
     ...vault.actions,
+    'vault-back-folder': ({ id }) => { if (id) vault.selectFolder(id); },
     'toggle-menu': () => setMenu(!ui.menuOpen, ui.menuOpen),
     'close-menu': () => setMenu(false, true),
     'fresh-home': () => actions['new-chat'](),
@@ -2139,29 +2101,45 @@
   }
 
   const fileDrag = event => event.dataTransfer?.types.includes('Files') &&
-    (ui.page === 'home' || (ui.page === 'library' && ui.libraryTab === 'files'));
+    (ui.page === 'home' || (ui.page === 'library' && !ui.libraryContext));
+
+  const clearDropHighlights = () => {
+    $('.vault-drop')?.classList.remove('dragging');
+    for (const node of document.querySelectorAll('.drop-target')) node.classList.remove('drop-target');
+  };
 
   document.addEventListener('dragover', event => {
     if (!fileDrag(event)) return;
     event.preventDefault();
-    const target = event.target.closest('.vault-drop, .vault-explorer, .start-page');
-    const allowed = target && !dialog.open && can('writeDocuments') && (ui.page === 'home' || $('.vault-drop'));
+    const dropCard = event.target.closest('[data-drop-folder]');
+    const target = dropCard || event.target.closest('.vault-drop, .vault-explorer, .start-page');
+    const allowed = target && !dialog.open && can('writeDocuments') && (ui.page === 'home' || dropCard || $('.vault-drop'));
     event.dataTransfer.dropEffect = allowed ? 'copy' : 'none';
-    $('.vault-drop')?.classList.toggle('dragging', Boolean(allowed));
+    for (const node of document.querySelectorAll('.drop-target')) {
+      if (node !== dropCard) node.classList.remove('drop-target');
+    }
+    if (dropCard && allowed) {
+      dropCard.classList.add('drop-target');
+      $('.vault-drop')?.classList.remove('dragging');
+    } else {
+      $('.vault-drop')?.classList.toggle('dragging', Boolean(allowed && ui.page === 'library'));
+    }
   });
 
   document.addEventListener('dragleave', event => {
-    if (!event.relatedTarget || !event.relatedTarget.closest?.('.vault-explorer')) $('.vault-drop')?.classList.remove('dragging');
+    if (!event.relatedTarget || !event.relatedTarget.closest?.('.vault-page')) clearDropHighlights();
   });
 
   document.addEventListener('drop', event => {
     if (!fileDrag(event)) return;
     event.preventDefault();
-    $('.vault-drop')?.classList.remove('dragging');
-    if (dialog.open) return;
+    clearDropHighlights();
+    if (dialog.open || !can('writeDocuments')) return;
     const files = [...event.dataTransfer.files];
     if (!files.length) return;
-    if (event.target.closest('.vault-explorer') && $('.vault-drop')) void vault.importFiles(files);
+    const dropCard = event.target.closest('[data-drop-folder]');
+    if (dropCard) void vault.importFiles(files, dropCard.dataset.dropFolder);
+    else if (event.target.closest('.vault-explorer') && $('.vault-drop')) void vault.importFiles(files);
     else if (event.target.closest('.start-page')) void dropOnHome(files);
   });
 
@@ -2171,6 +2149,9 @@
     if (control && !control.disabled) {
       if (['fresh-home', 'vault-download'].includes(control.dataset.action)) event.preventDefault();
       actions[control.dataset.action]?.(control.dataset);
+    } else if (!event.target.closest('input, details, summary, a, select, button')) {
+      const vaultRow = event.target.closest('[data-vault-row]');
+      if (vaultRow) actions['vault-select']?.({ id: vaultRow.dataset.vaultRow });
     }
     if (event.target.closest('#sidebar a')) setMenu(false);
     for (const menu of document.querySelectorAll('.vault-row-menu[open]')) {
