@@ -121,26 +121,47 @@ class GuardianClient:
     ) -> None:
         self.base_url = (base_url or os.getenv("GUARDIAN_BASE_URL", "http://127.0.0.1:8080/v1")).rstrip("/")
         self.model_name = model_name or os.getenv("GUARDIAN_MODEL_NAME", "local")
-        self.timeout_seconds = timeout_seconds or float(os.getenv("GUARDIAN_TIMEOUT_SECONDS", "10.0"))
+        self.timeout_seconds = (
+            timeout_seconds if timeout_seconds is not None else float(os.getenv("GUARDIAN_TIMEOUT_SECONDS", "20.0"))
+        )
         env_fb = os.getenv("GUARDIAN_FALLBACK_MODE", "deny").strip().lower()
         self.fallback_mode: Literal["deny", "heuristic"] = (
             fallback_mode if fallback_mode is not None else ("heuristic" if env_fb == "heuristic" else "deny")
         )
         self.system_prompt = self._load_system_prompt()
         self._owns_client = http_client is None
-        self._http = http_client or httpx.Client(timeout=self.timeout_seconds)
+        connect_timeout = min(2.0, max(0.2, self.timeout_seconds))
+        self._http = http_client or httpx.Client(
+            timeout=httpx.Timeout(self.timeout_seconds, connect=connect_timeout)
+        )
 
     def close(self) -> None:
         if self._owns_client:
             self._http.close()
 
-    def check_health(self, timeout: float = 1.0) -> bool:
-        """Return True if the local Guardian SLM server responds cleanly."""
+    def probe_server(self, timeout: float = 0.5) -> dict[str, object]:
+        """Return reachability and the loaded GGUF/model identifier from `/v1/models`."""
         try:
             resp = self._http.get(f"{self.base_url}/models", timeout=timeout)
-            return resp.status_code < 500
+            if resp.status_code >= 500:
+                return {"online": False, "loaded_model": None}
+            loaded: str | None = None
+            try:
+                body = resp.json()
+                data = body.get("data") if isinstance(body, dict) else None
+                if isinstance(data, list) and data and isinstance(data[0], dict):
+                    raw_id = str(data[0].get("id") or "").strip()
+                    if raw_id:
+                        loaded = Path(raw_id).name
+            except ValueError:
+                pass
+            return {"online": True, "loaded_model": loaded or self.model_name}
         except httpx.HTTPError:
-            return False
+            return {"online": False, "loaded_model": None}
+
+    def check_health(self, timeout: float = 1.0) -> bool:
+        """Return True if the local Guardian SLM server responds cleanly."""
+        return bool(self.probe_server(timeout=timeout)["online"])
 
     @staticmethod
     def _load_system_prompt() -> str:
@@ -310,19 +331,24 @@ class GuardianClient:
                 model_used="heuristic-fallback",
             )
 
-        # 3. Lexical relevance check
-        q_tokens = {
-            tok
-            for tok in re.findall(r"[a-z0-9]{3,}", item.ua_query.lower())
-            if tok
-            not in {"what", "when", "where", "which", "who", "how", "the", "for", "and", "are", "with", "from", "does", "our"}
-        }
-        f_tokens = set(re.findall(r"[a-z0-9]{3,}", item.candidate_fact.lower()))
-        if q_tokens and not (q_tokens & f_tokens) and item.sensitivity in {"CONFIDENTIAL", "SECRET"}:
+        # 3. Lexical relevance check (aligns with jd-v2 Rule 2: deny unrelated facts on non-PUBLIC data)
+        def _rel_toks(text: str) -> set[str]:
+            out: set[str] = set()
+            for tok in re.findall(r"[a-z0-9_]{3,}", text.lower()):
+                if tok in {"what", "when", "where", "which", "who", "how", "the", "for", "and", "are", "with", "from", "does", "our"}:
+                    continue
+                out.add(tok)
+                if len(tok) >= 4 and tok.endswith("s") and not tok.endswith("ss"):
+                    out.add(tok[:-1])
+            return out
+
+        q_tokens = _rel_toks(item.ua_query)
+        f_tokens = _rel_toks(item.candidate_fact)
+        if q_tokens and not (q_tokens & f_tokens) and item.sensitivity != "PUBLIC":
             return GuardianResult(
                 decision="DENY",
                 safe_fact=None,
-                reason="Candidate fact has low lexical overlap with query under high sensitivity.",
+                reason="Candidate fact is unrelated to ua_query under non-public sensitivity.",
                 latency_ms=round(elapsed_ms, 1),
                 model_used="heuristic-fallback",
             )

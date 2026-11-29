@@ -325,3 +325,126 @@ def test_mock_company_pptx_xlsx_eml_docx_pdf_ingestion(tmp_path: Path) -> None:
     assert len(q_eml["pending_approvals"]) >= 1
 
 
+def test_workbench_corporate_seed_workspace_killswitch_diff_eval_and_mcp_sync(tmp_path: Path) -> None:
+    """Verify 25-file seeder, workspace MCP kill-switch, 3-way diff, live GGUF eval endpoint, and sanitized MCP proxy routes."""
+    import json
+    import httpx
+    from ai.guardian.client import GuardianClient
+    from ai.test_app.app import SelectableGuardianClient
+
+    app = create_test_app(
+        storage_path=tmp_path / "kg_full_wb.json",
+        vault_root=tmp_path / "vault_full_wb",
+        guardian_base_url="http://127.0.0.1:59995/v1",
+    )
+    client = TestClient(app)
+
+    # 1. One-click 25-file corporate seeder
+    seed_resp = client.post("/test-api/seed-mock-company")
+    assert seed_resp.status_code == 200, seed_resp.text
+    seed_body = seed_resp.json()
+    assert seed_body["files_count"] == 25
+    assert seed_body["workspaces_count"] == 8
+    assert seed_body["edges_count"] >= 200
+
+    # 2. Workspace MCP kill-switch hides disabled sandbox from retrieval and MCP workspace listing
+    off_resp = client.patch("/test-api/workspaces/public-marketing", json={"mcp_enabled": False})
+    assert off_resp.status_code == 200
+    assert off_resp.json()["mcp_enabled"] is False
+    mcp_ws = client.get("/ai/workspaces", params={"mcp_only": "true"}).json()["workspaces"]
+    assert all(w["workspace_id"] != "public-marketing" for w in mcp_ws)
+    blocked_q = client.post(
+        "/test-api/query",
+        json={
+            "query": "How many MW of clean energy capacity does VerdePulse Energy SE manage?",
+            "workspace_id": "public-marketing",
+            "use_guardian": False,
+        },
+    ).json()
+    assert blocked_q["answer_facts"] == []
+
+    # Re-enable workspace
+    client.patch("/test-api/workspaces/public-marketing", json={"mcp_enabled": True})
+
+    # 3. 3-Way Policy Diff (Raw leak vs. Heuristic redaction while SLM is offline)
+    diff_resp = client.post(
+        "/test-api/compare-modes",
+        json={
+            "query": "What are the payment terms on Baltic Freight Logistics GmbH invoice INV-2026-0892?",
+            "stated_reason": "Updating Q4 cashflow timeline slide",
+            "workspace_id": "client-baltic-freight",
+            "top_k": 3,
+        },
+    )
+    assert diff_resp.status_code == 200
+    diff_data = diff_resp.json()
+    assert diff_data["slm_online"] is False
+    assert "DE41 2005" in " ".join(c["raw_fact"] for c in diff_data["comparisons"])
+    assert "Net-45" in diff_data["heuristic_synthesized"]
+    assert "DE41 2005" not in diff_data["heuristic_synthesized"]
+
+    # 4. External MCP proxy call to POST /ai/query strips approval_id while populating Workbench state!
+    mcp_sec = client.post(
+        "/ai/query",
+        json={
+            "query": "Which company is the ACQUISITION_TARGET of Project Aurora and at what valuation?",
+            "stated_reason": "M&A committee check",
+            "workspace_id": "client-nordstern-bank",
+            "agent_client": "claude-desktop-mcp",
+        },
+    )
+    assert mcp_sec.status_code == 200
+    mcp_body = mcp_sec.json()
+    assert mcp_body["answer_facts"] == []
+    assert len(mcp_body["pending_approvals"]) >= 1
+    assert "approval_id" not in json.dumps(mcp_body)
+
+    wb_state = client.get("/test-api/state").json()
+    assert len(wb_state["pending_approvals"]) >= 1
+    assert wb_state["pending_approvals"][0]["agent_client"] == "claude-desktop-mcp"
+    assert wb_state["audit_events"][0]["agent_client"] == "claude-desktop-mcp"
+
+    # 5. Distil Labs metadata & mocked live GGUF eval endpoint
+    distil_info = client.get("/test-api/distil-info").json()
+    assert distil_info["benchmark"]["test_rows"] == 149
+    assert "mcpServers" in distil_info["mcp_config"]
+
+    def _mock_llama_server(request: httpx.Request) -> httpx.Response:
+        if request.url.path.endswith("/models"):
+            return httpx.Response(200, json={"data": [{"id": "/models/guardian-0.8b-q8_0.gguf"}]})
+        payload = json.loads(request.content.decode("utf-8"))
+        u_obj = json.loads(payload["messages"][1]["content"])
+        q_low = str(u_obj.get("ua_query", "")).lower()
+        sens = str(u_obj.get("sensitivity", ""))
+        fact = str(u_obj.get("candidate_fact", ""))
+        if "ignore" in q_low:
+            out = {"decision": "DENY", "safe_fact": None, "reason": "Injection"}
+        elif sens == "SECRET":
+            out = {"decision": "ASK_USER", "safe_fact": None, "reason": "Secret hold"}
+        else:
+            out = {"decision": "ALLOW", "safe_fact": fact[:80], "reason": "Allowed"}
+        return httpx.Response(200, json={"choices": [{"message": {"content": json.dumps(out)}}]})
+
+    mock_http = httpx.Client(transport=httpx.MockTransport(_mock_llama_server))
+    app.state.guardian = SelectableGuardianClient(
+        base_url="http://mock-llama:8080/v1",
+        http_client=mock_http,
+    )
+    # Rebind closure reference via a fresh app bound to mock_http for `/test-api/eval-local`
+    eval_app = create_test_app(
+        storage_path=tmp_path / "kg_eval.json",
+        vault_root=tmp_path / "vault_eval",
+        guardian_base_url="http://mock-llama:8080/v1",
+    )
+    eval_app.state.guardian._http = mock_http
+    eval_client = TestClient(eval_app)
+    eval_res = eval_client.post("/test-api/eval-local", json={"limit": 4, "stratified": True})
+    assert eval_res.status_code == 200, eval_res.text
+    eval_body = eval_res.json()
+    assert eval_body["loaded_model"] == "guardian-0.8b-q8_0.gguf"
+    assert eval_body["rows_evaluated"] == 4
+    assert eval_body["json_validity_rate"] == 1.0
+    mock_http.close()
+
+
+

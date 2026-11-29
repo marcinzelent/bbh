@@ -28,6 +28,7 @@ from ai.orchestrator.pipeline import OrchestratorPipeline
 
 MCP_PROTOCOL_VERSION = "2024-11-05"
 DEFAULT_AI_SERVICE_URL = "http://127.0.0.1:8001"
+DEFAULT_WORKBENCH_AI_URL = "http://127.0.0.1:8050"
 
 TOOL_DEFINITIONS: list[dict[str, Any]] = [
     {
@@ -82,6 +83,7 @@ class VaultGraphMCPDispatcher:
         agent_client: str | None = None,
     ) -> None:
         standalone = os.getenv("VAULTGRAPH_MCP_STANDALONE", "").strip().lower() in {"1", "true", "yes"}
+        self._allow_workbench_fallback = False
         if orchestrator is not None:
             self.orchestrator: OrchestratorPipeline | None = orchestrator
             self.ai_service_url = ""
@@ -94,31 +96,48 @@ class VaultGraphMCPDispatcher:
             kg = KnowledgeGraphStore(storage_path=kg_path)
             self.orchestrator = OrchestratorPipeline(kg=kg, guardian=GuardianClient())
         else:
-            self.ai_service_url = os.getenv("VAULTGRAPH_AI_URL", DEFAULT_AI_SERVICE_URL).strip().rstrip("/")
+            env_url = os.getenv("VAULTGRAPH_AI_URL", "").strip()
+            self.ai_service_url = (env_url or DEFAULT_AI_SERVICE_URL).rstrip("/")
             self.orchestrator = None
+            self._allow_workbench_fallback = not bool(env_url)
 
         configured_client = (agent_client or os.getenv("VAULTGRAPH_MCP_CLIENT_NAME", "")).strip()
         self.agent_client = configured_client[:128] if configured_client else "mcp-client"
-        self._http = httpx.Client(timeout=20.0)
+        self._http = httpx.Client(timeout=httpx.Timeout(30.0, connect=2.0))
 
     def close(self) -> None:
         self._http.close()
 
+    def _proxy_json(self, method: str, path: str, *, timeout: float | None = None, **kwargs: Any) -> dict[str, Any]:
+        req_kwargs = dict(kwargs)
+        if timeout is not None:
+            req_kwargs["timeout"] = timeout
+        try:
+            resp = self._http.request(method, f"{self.ai_service_url}{path}", **req_kwargs)
+            resp.raise_for_status()
+            return resp.json()
+        except httpx.ConnectError as primary_exc:
+            if self._allow_workbench_fallback:
+                try:
+                    wb_resp = self._http.request(method, f"{DEFAULT_WORKBENCH_AI_URL}{path}", **req_kwargs)
+                    wb_resp.raise_for_status()
+                    return wb_resp.json()
+                except httpx.HTTPError:
+                    pass
+            raise RuntimeError(
+                f"VaultGraph AI service unreachable at {self.ai_service_url} "
+                f"(and dev workbench {DEFAULT_WORKBENCH_AI_URL}). "
+                f"Start `python -m ai.api.app` or `python -m ai.test_app.app` ({primary_exc})."
+            ) from primary_exc
+        except httpx.HTTPError as exc:
+            raise RuntimeError(
+                f"VaultGraph AI service unreachable at {self.ai_service_url}. "
+                f"Start `python -m ai.api.app` or set VAULTGRAPH_AI_URL ({exc})."
+            ) from exc
+
     def list_workspaces(self) -> dict[str, Any]:
         if self.ai_service_url:
-            try:
-                resp = self._http.get(
-                    f"{self.ai_service_url}/ai/workspaces",
-                    params={"mcp_only": "true"},
-                    timeout=5.0,
-                )
-                resp.raise_for_status()
-                return resp.json()
-            except httpx.HTTPError as exc:
-                raise RuntimeError(
-                    f"VaultGraph AI service unreachable at {self.ai_service_url}. "
-                    f"Start `python -m ai.api.app` or set VAULTGRAPH_AI_URL ({exc})."
-                ) from exc
+            return self._proxy_json("GET", "/ai/workspaces", params={"mcp_only": "true"}, timeout=5.0)
         assert self.orchestrator is not None
         self.orchestrator.kg.load()
         return {"workspaces": self.orchestrator.kg.list_mcp_workspaces()}
@@ -130,23 +149,16 @@ class VaultGraphMCPDispatcher:
         workspace_id: str | None = None,
     ) -> dict[str, Any]:
         if self.ai_service_url:
-            try:
-                resp = self._http.post(
-                    f"{self.ai_service_url}/ai/query",
-                    json={
-                        "query": query,
-                        "stated_reason": stated_reason,
-                        "workspace_id": workspace_id,
-                        "agent_client": self.agent_client,
-                    },
-                )
-                resp.raise_for_status()
-                raw = resp.json()
-            except httpx.HTTPError as exc:
-                raise RuntimeError(
-                    f"VaultGraph AI service unreachable at {self.ai_service_url}. "
-                    f"Start `python -m ai.api.app` or set VAULTGRAPH_AI_URL ({exc})."
-                ) from exc
+            raw = self._proxy_json(
+                "POST",
+                "/ai/query",
+                json={
+                    "query": query,
+                    "stated_reason": stated_reason,
+                    "workspace_id": workspace_id,
+                    "agent_client": self.agent_client,
+                },
+            )
         else:
             assert self.orchestrator is not None
             self.orchestrator.kg.load()

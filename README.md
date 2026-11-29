@@ -31,15 +31,15 @@ flowchart LR
 
     subgraph LOCAL["LOCAL TRUST BOUNDARY (100% Offline Capable)"]
         MCP <--> ORC["Orchestrator (ORC)<br/>Deterministic Pipeline"]
-        ORC <--> RET["Retrieval Engine<br/>(Subgraph + Vector)"]
-        RET <--> KG[("Knowledge Graph<br/>NetworkX + MiniLM")]
+        ORC <--> RET["Retrieval Engine<br/>(BM25 + Subgraph + 384d Vector)"]
+        RET <--> KG[("Knowledge Graph<br/>Edge/File Provenance Store")]
         ORC <--> GUARD["Guardian SLM (0.8B / 2B GGUF)<br/>Distil Labs + llama-server :8080"]
 
-        subgraph APP["Desktop / Web App"]
-            FE["Frontend GUI<br/>(Sandboxes, Graph UI, Live Approvals)"]
-            BE["Backend API (:8000)"]
+        subgraph APP["Desktop / Web App & Dev Workbench"]
+            FE["Frontend GUI & Dev Inspector<br/>(Sandboxes, Graph UI, Live Approvals)"]
+            BE["Backend / AI Service (:8000 / :8001 / :8050)"]
             FS[("Local Files (FS)")]
-            DB[("SQLite Metadata & Audit DB")]
+            DB[("Metadata & Audit Store")]
             FE <--> BE
             BE <--> FS
             BE <--> DB
@@ -60,7 +60,7 @@ See [**ARCHITECTURE.md**](./ARCHITECTURE.md) for full component specs, sequence 
 - **Anti-Bleed Knowledge Graph**: Graph edges and chunks retain source `file_id` and `workspace_id` provenance so sensitive facts never leak across sandboxes through shared entity nodes.
 - **Fact-Level Gatekeeping & Redaction**: When a single query retrieves mixed facts (e.g., vendor payment terms alongside a confidential bank IBAN), the Guardian allows relevant benign facts while redacting or blocking sensitive details in the same response.
 - **Interactive Graph & Live Audit Feed**: Watch MCP queries traverse the Knowledge Graph in real time—nodes light up **Green (`ALLOW`)**, **Yellow (`REDACT` / `ASK_USER`)**, or **Red (`DENY`)**, with one-click user approval modals for borderline high-sensitivity requests.
-- **100% Offline Execution**: Ingestion (`NetworkX` + `all-MiniLM-L6-v2` + `spaCy`/`GLiNER`), Guardian inference (`llama-server` GGUF), MCP serving, and the built-in Untrusted Agent Simulator run with Wi-Fi turned completely off inside `<2 GB` total RAM/VRAM.
+- **100% Offline Execution**: Zero-dependency multi-format ingestion (`stdlib` OpenXML/RFC5322 + `pdftotext`), hybrid Knowledge Graph retrieval (`BM25` + degree-damped subgraph + deterministic `384d` hashed / optional `all-MiniLM-L6-v2` embeddings), Guardian inference (`llama-server` GGUF with 2 parallel KV slots), MCP serving, and the built-in Untrusted Agent Simulator run with Wi-Fi turned completely off inside `<1 GB` VRAM (`775 MB` model + KV cache).
 
 ---
 
@@ -128,9 +128,9 @@ python3 ai/guardian/tools/score_local.py ai/guardian/dataset --port 8080
 ```
 
 ### 2. Run VaultGraph Services Offline
-1. **Guardian SLM Server (`:8080`)**: `bash ai/guardian/tools/serve_local.sh`
-2. **AI, KG & MCP Service (`:8001`)**: `python3 -m ai.api.app` (and `python3 -m ai.mcp_server.server` for `stdio` MCP)
-3. **VaultGraph App (`BE` + `FE`, `:8000`)**: Local web/desktop UI (`app/`) or standalone Test Workbench (`python3 -m ai.test_app.app` on `:8050`)
+1. **Guardian SLM Server (`:8080`)**: `bash ai/guardian/tools/serve_local.sh` (serves `775 MB` `Qwen3.5-0.8B Q8_0` with 2 parallel KV slots; pass `2b` for `Qwen3.5-2B Q4_K_M` or `base` for untrained baseline)
+2. **AI, KG & MCP Service (`:8001`)**: `python3 -m ai.api.app` (and `python3 -m ai.mcp_server.server` for `stdio` MCP — auto-connects to `:8001` or `:8050`)
+3. **Frontend & Dev Inspector**: Context Control Web UI (`frontend/context-control/`) and the standalone AI/KG/MCP Dev Workbench (`python3 -m ai.test_app.app` on `http://127.0.0.1:8050`)
 
 ### 3. Run External Gemini 4 MCP Untrusted Agent (Google DeepMind Track)
 Supports **`gemini-4-hydrogen`** (default fast MCP), **`gemini-4-neon`** (balanced reasoning), and **`gemini-4-carbon`** (deep multi-workspace parallel reasoning) strictly outside the local trust boundary over `stdio` MCP (`ai/agents/gemini_ua.py`), plus `GET /ai/agent/status` and `POST /ai/agent/gemini` on `:8001`:
@@ -153,8 +153,8 @@ python3 data/mock_company/generate_mock_data.py --ingest
 # Launch the interactive KG & Guardian Test Workbench on http://127.0.0.1:8050
 python3 -m ai.test_app.app
 
-# Run the full 20-test automated regression suite (KG anti-bleed, multi-format RAG, Guardian, MCP & Gemini UA)
-python3 -m pytest -q
+# Run the full automated regression suite (KG anti-bleed, multi-format RAG, Guardian, MCP, Dev Workbench & Gemini UA)
+python3 -m pytest -q && node --test frontend/context-control/test/*.test.cjs
 ```
 
 ---
@@ -167,17 +167,16 @@ bbh/
 ├── ARCHITECTURE.md          # Detailed system design, schemas, configs & API contracts
 ├── data/
 │   └── mock_company/        # 25-file multi-client corporate dataset (.pdf, .docx, .pptx, .xlsx, .eml, .csv, .json, .md)
-├── app/                     # GUI Application (Robin & Sam)
-│   ├── frontend/            # Sandbox manager, interactive KG view, live audit/approvals & offline playground
-│   └── backend/             # File vault (FS), SQLite metadata/audit DB, REST & SSE events
-├── database/                # SQLite schema (`schema.sql`) for workspaces, files, audit events & approvals
+├── frontend/
+│   └── context-control/     # Context Control Web UI, local workspace client & Node unit tests (Robin & Sam)
+├── database/                # SQLite schema (`schema.sql`) for workspaces, files, audit events & approvals (Robin & Sam)
 └── ai/                      # AI, Knowledge Graph, MCP & Distil Labs Guardian (Marcin & Constantin)
     ├── agents/              # External Gemini 4 (Carbon / Neon / Hydrogen) MCP Client Agent (`gemini_ua.py`)
-    ├── api/                 # FastAPI service (:8001) implementing ingest, graph, query & approval endpoints
-    ├── test_app/            # Standalone interactive KG & Guardian Test Workbench (:8050)
+    ├── api/                 # Authenticated FastAPI service (:8001) for ingest, graph, query & approval contracts
+    ├── test_app/            # AI, KG & MCP Dev Workbench (:8050) — force graph, 3-way policy diff, MCP sync & GGUF eval
     ├── mcp_server/          # MCP server (FastMCP + built-in stdio JSON-RPC) exposing list_workspaces & query_knowledge_graph
     ├── orchestrator/        # Deterministic scope filter -> retrieval -> Guardian -> audit/approval pipeline
-    ├── kg/                  # Multi-format offline parser, triple/entity extractor, embeddings & contextual hybrid store
+    ├── kg/                  # Multi-format offline parser, triple/entity extractor, 384d embeddings & contextual hybrid store
     ├── tests/               # End-to-end pytest suite (multi-format RAG, KG anti-bleed, Guardian, Workbench & Gemini UA)
     └── guardian/            # Distil Labs dataset/, distil-runs/vaultgraph-guardian/ (log.md, coverage.md), client.py & tools/
 ```

@@ -34,12 +34,12 @@ flowchart TB
             BE <--> DB
         end
 
-        subgraph AI["AI, KG & MCP SERVICE — Port 8001 (Marcin & Constantin)"]
-            MCP["MCP Server (FastMCP)<br/>stdio & SSE Middleman"]
+        subgraph AI["AI, KG & MCP SERVICE — Port 8001 / Dev Workbench :8050 (Marcin & Constantin)"]
+            MCP["MCP Server (FastMCP / stdio JSON-RPC)<br/>Auto-connects :8001 or :8050"]
             ORC["Orchestrator (ORC)<br/>Deterministic Gatekeeping Pipeline"]
-            INGEST["Offline Ingestion Pipeline<br/>Parser + Chunker + spaCy/GLiNER"]
-            RET["Hybrid Retrieval Engine<br/>Subgraph + Vector Search"]
-            KG[("Knowledge Graph<br/>NetworkX + all-MiniLM-L6-v2")]
+            INGEST["Offline Ingestion Pipeline<br/>Multi-Format Parser + Chunker + Triple Extractor"]
+            RET["Hybrid Retrieval Engine<br/>BM25 + Degree-Damped Subgraph + 384d Vector"]
+            KG[("Knowledge Graph<br/>Edge/File Provenance Store")]
         end
 
         subgraph LLM["LOCAL SLM RUNTIME — Port 8080"]
@@ -448,9 +448,10 @@ All platform runs, dataset IDs, predictions, and cost accounting (`$12.06` total
 bash ai/guardian/tools/export_gguf.sh ai/guardian/models/slm4-0.8b ai/guardian/models/guardian-0.8b-q8_0.gguf Q8_0
 bash ai/guardian/tools/export_gguf.sh ai/guardian/models/slm3-2b   ai/guardian/models/guardian-2b-q4_k_m.gguf Q4_K_M
 
-# 2. Serve locally on :8080 with Vulkan GPU offload (-ngl 99), single warm KV slot (-np 1 -c 2048), and --reasoning off
+# 2. Serve locally on :8080 with Vulkan GPU offload (-ngl 99), 2 warm KV slots (-np 2 -c 4096), and --reasoning off
 bash ai/guardian/tools/serve_local.sh        # default: 775 MB Qwen3.5-0.8B Q8_0 (p50=758ms, p95=1287ms, 98.0% dec acc)
 bash ai/guardian/tools/serve_local.sh 2b     # optional: 1.20 GB Qwen3.5-2B Q4_K_M
+bash ai/guardian/tools/serve_local.sh base   # optional: untrained Qwen3.5-2B baseline comparison
 
 # 3. Verify offline accuracy, 100% JSON validity, false leak rate, and latency against frozen test.jsonl
 python3 ai/guardian/tools/score_local.py ai/guardian/dataset --port 8080

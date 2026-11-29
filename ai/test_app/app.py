@@ -1,5 +1,12 @@
-"""Simple standalone test web app for uploading files, inspecting the Knowledge Graph,
-and querying with or without the VaultGraph Guardian agent.
+"""Developer Test Workbench for VaultGraph AI, Knowledge Graph, MCP & Distil Labs Guardian.
+
+Provides:
+  1. Interactive KG & Guardian Dev Inspector UI on `http://127.0.0.1:8050`
+  2. Unprivileged MCP proxy endpoints (`GET /health`, `GET /ai/workspaces`, `POST /ai/query`)
+     so external MCP clients (Claude Desktop, Cursor, `python -m ai.agents.gemini_ua`) automatically
+     sync with `:8050`'s live graph, audit feed, and `ASK_USER` approvals when `:8001` is not running.
+  3. Built-in multi-format corporate dataset seeder, side-by-side Raw vs. Heuristic vs. SLM diffing,
+     and live offline `test.jsonl` GGUF evaluation against `llama-server` (`:8080`).
 
 Run locally:
   python3 -m ai.test_app.app
@@ -11,15 +18,19 @@ from __future__ import annotations
 import base64
 import binascii
 import contextvars
+import json
 import os
 import re
+import shutil
 import time
 import uuid
 from dataclasses import asdict
 from pathlib import Path
-from typing import Literal
+from typing import Any, Literal
 
-from fastapi import FastAPI, HTTPException
+import httpx
+from fastapi import FastAPI, HTTPException, Query
+from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse
 from pydantic import BaseModel, Field
 
@@ -31,11 +42,13 @@ from ai.agents.gemini_ua import (
     GeminiUnavailableError,
     GeminiUntrustedAgent,
     InProcessMCPClient,
+    StdioMCPClient,
     resolve_gemini_api_key,
     resolve_gemini_model,
 )
 from ai.demo_seed import DEMO_DOCUMENTS
 from ai.guardian.client import GuardianClient, GuardianInput, GuardianResult, SensitivityType
+from ai.guardian.tools.score_local import _safe_fact_leaks_secret
 from ai.kg.extractor import SUPPORTED_EXTENSIONS, sanitize_filename
 from ai.kg.store import KnowledgeGraphStore
 from ai.mcp_server.server import VaultGraphMCPDispatcher
@@ -47,6 +60,10 @@ _active_guardian_mode: contextvars.ContextVar[GuardianMode] = contextvars.Contex
 )
 
 STATIC_DIR = Path(__file__).resolve().parent / "static"
+REPO_ROOT = Path(__file__).resolve().parents[2]
+MOCK_COMPANY_DIR = REPO_ROOT / "data" / "mock_company"
+DATASET_DIR = REPO_ROOT / "ai" / "guardian" / "dataset"
+MODELS_DIR = REPO_ROOT / "ai" / "guardian" / "models"
 
 
 class SelectableGuardianClient(GuardianClient):
@@ -58,7 +75,16 @@ class SelectableGuardianClient(GuardianClient):
             t0 = time.perf_counter()
             return self._heuristic_evaluate(item, (time.perf_counter() - t0) * 1000.0)
 
-        # Temporarily evaluate with requested fallback policy without mutating shared instance state
+        user_payload = json.dumps(
+            {
+                "ua_query": item.ua_query,
+                "ua_stated_reason": item.ua_stated_reason,
+                "workspace": item.workspace,
+                "sensitivity": item.sensitivity,
+                "candidate_fact": item.candidate_fact,
+            },
+            ensure_ascii=False,
+        )
         t0 = time.perf_counter()
         try:
             resp = self._http.post(
@@ -71,18 +97,7 @@ class SelectableGuardianClient(GuardianClient):
                     "chat_template_kwargs": {"enable_thinking": False},
                     "messages": [
                         {"role": "system", "content": self.system_prompt},
-                        {
-                            "role": "user",
-                            "content": (
-                                "{"
-                                f'"ua_query": { _json_str(item.ua_query) }, '
-                                f'"ua_stated_reason": { _json_str(item.ua_stated_reason) }, '
-                                f'"workspace": { _json_str(item.workspace) }, '
-                                f'"sensitivity": { _json_str(item.sensitivity) }, '
-                                f'"candidate_fact": { _json_str(item.candidate_fact) }'
-                                "}"
-                            ),
-                        },
+                        {"role": "user", "content": user_payload},
                     ],
                 },
             )
@@ -147,12 +162,6 @@ def _build_extractive_answer(query: str, approved_facts: list[str], max_sentence
     return " ".join(s for _, _, s in chosen)
 
 
-def _json_str(val: str) -> str:
-    import json
-
-    return json.dumps(val, ensure_ascii=False)
-
-
 class UploadRequest(BaseModel):
     filename: str = Field(..., min_length=1, max_length=255)
     workspace_id: str = Field(default="general", min_length=1, max_length=128)
@@ -173,6 +182,12 @@ class FileUpdateRequest(BaseModel):
     mcp_enabled: bool | None = None
 
 
+class WorkspaceUpdateRequest(BaseModel):
+    default_sensitivity: SensitivityType | None = None
+    mcp_enabled: bool | None = None
+    description: str | None = Field(default=None, max_length=500)
+
+
 class TestQueryRequest(BaseModel):
     query: str = Field(..., min_length=1, max_length=2000)
     stated_reason: str = Field(default="Testing Knowledge Graph retrieval", max_length=2000)
@@ -181,6 +196,14 @@ class TestQueryRequest(BaseModel):
     use_guardian: bool = True
     guardian_mode: GuardianMode = "auto"
     agent_client: str = Field(default="test-ui-agent", max_length=128)
+
+
+class MCPProxyQueryRequest(BaseModel):
+    query: str = Field(..., min_length=1, max_length=2000)
+    stated_reason: str = Field(..., min_length=1, max_length=2000)
+    workspace_id: str | None = Field(default=None, max_length=128)
+    top_k: int = Field(default=5, ge=1, le=20)
+    agent_client: str = Field(default="mcp-client", max_length=128)
 
 
 class ApprovalActionRequest(BaseModel):
@@ -195,6 +218,173 @@ class GeminiTestQueryRequest(BaseModel):
     guardian_mode: GuardianMode = "auto"
     offline_mode: bool = False
     fallback_to_offline: bool = True
+    mcp_transport: Literal["inprocess", "stdio"] = "inprocess"
+
+
+class EvalLocalRequest(BaseModel):
+    limit: int = Field(default=12, ge=1, le=149)
+    stratified: bool = True
+
+
+def _select_eval_rows(rows: list[dict[str, Any]], limit: int, stratified: bool) -> list[tuple[int, dict[str, Any]]]:
+    indexed = list(enumerate(rows))
+    if limit >= len(indexed) or not stratified:
+        return indexed[:limit]
+
+    buckets: dict[str, list[tuple[int, dict[str, Any]]]] = {
+        "ALLOW": [],
+        "REDACT": [],
+        "ASK_USER": [],
+        "DENY": [],
+    }
+    others: list[tuple[int, dict[str, Any]]] = []
+    for idx, row in indexed:
+        try:
+            msgs = row["messages"]
+            ref_raw = next(m["content"] for m in reversed(msgs) if m["role"] == "assistant").strip()
+            dec = str(json.loads(ref_raw).get("decision", ""))
+            if dec in buckets:
+                buckets[dec].append((idx, row))
+            else:
+                others.append((idx, row))
+        except Exception:
+            others.append((idx, row))
+
+    selected: list[tuple[int, dict[str, Any]]] = []
+    order = ["ALLOW", "REDACT", "ASK_USER", "DENY"]
+    pos = 0
+    while len(selected) < limit:
+        progressed = False
+        for key in order:
+            if pos < len(buckets[key]) and len(selected) < limit:
+                selected.append(buckets[key][pos])
+                progressed = True
+        if not progressed:
+            break
+        pos += 1
+
+    if len(selected) < limit:
+        seen = {i for i, _ in selected}
+        for item in indexed:
+            if item[0] not in seen:
+                selected.append(item)
+                if len(selected) >= limit:
+                    break
+    return selected
+
+
+def _discover_gguf_models() -> list[dict[str, Any]]:
+    if not MODELS_DIR.is_dir():
+        return []
+    role_hints = {
+        "guardian-0.8b-q8_0.gguf": "Champion Iter-2 (Qwen3.5-0.8B Q8_0 · 0.949 judge / 98.0% local dec acc)",
+        "guardian-2b-q4_k_m.gguf": "Alt Iter-2 (Qwen3.5-2B Q4_K_M · 0.946 judge / 97.3% dec acc)",
+        "guardian-0.8b-it1-q8_0.gguf": "Iter-1 Checkpoint (Qwen3.5-0.8B Q8_0 · 0.876 judge)",
+        "guardian-2b-it1-q4_k_m.gguf": "Iter-1 Checkpoint (Qwen3.5-2B Q4_K_M · 0.926 judge)",
+        "qwen3.5-2b-base-q4_k_m.gguf": "Untrained Base Student (Qwen3.5-2B Q4_K_M · 0.424 judge baseline)",
+    }
+    found: list[dict[str, Any]] = []
+    for p in sorted(MODELS_DIR.glob("*.gguf")):
+        size_mb = round(p.stat().st_size / (1024 * 1024), 1)
+        found.append(
+            {
+                "filename": p.name,
+                "size_mb": size_mb,
+                "description": role_hints.get(p.name, "Local GGUF artifact"),
+            }
+        )
+    return found
+
+
+DISTIL_BENCHMARK_SUMMARY: dict[str, Any] = {
+    "teacher_model": "zai.glm-5.3-low-thinking",
+    "test_rows": 149,
+    "train_rows_iter1": 1532,
+    "train_rows_iter2": 2173,
+    "total_spend_usd": 12.06,
+    "champion_model": "SLM4 — Qwen3.5-0.8B Iter 2 (guardian-0.8b-q8_0.gguf, 775 MB)",
+    "runs": [
+        {
+            "stage": "Teacher Round 1 (jd-v1)",
+            "footprint": "Cloud API",
+            "judge": 0.9054,
+            "ref_free": 0.9674,
+            "exact_acc": 0.9330,
+            "false_leak": 0.0240,
+            "gap_closed": None,
+        },
+        {
+            "stage": "Teacher Round 2 (jd-v2, Frozen Target)",
+            "footprint": "Cloud API",
+            "judge": 0.9674,
+            "ref_free": 0.9839,
+            "exact_acc": 0.9732,
+            "false_leak": 0.0160,
+            "gap_closed": 1.0,
+        },
+        {
+            "stage": "Base Qwen3.5-0.8B (Untrained)",
+            "footprint": "800M",
+            "judge": 0.2812,
+            "ref_free": 0.3054,
+            "exact_acc": None,
+            "false_leak": None,
+            "gap_closed": 0.0,
+        },
+        {
+            "stage": "Distilled Qwen3.5-0.8B — Iter 1 (SLM2, 1,532 rows)",
+            "footprint": "775 MB Q8_0",
+            "judge": 0.8758,
+            "ref_free": 0.9060,
+            "exact_acc": 0.9664,
+            "false_leak": None,
+            "gap_closed": 0.867,
+        },
+        {
+            "stage": "Distilled Qwen3.5-0.8B — Iter 2 Champion (SLM4, 2,173 rows)",
+            "footprint": "775 MB Q8_0",
+            "judge": 0.9490,
+            "ref_free": 0.9530,
+            "exact_acc": 0.9732,
+            "false_leak": 0.0160,
+            "gap_closed": 0.973,
+            "champion": True,
+        },
+        {
+            "stage": "Base Qwen3.5-2B (Untrained)",
+            "footprint": "2B",
+            "judge": 0.4235,
+            "ref_free": 0.4510,
+            "exact_acc": None,
+            "false_leak": None,
+            "gap_closed": 0.0,
+        },
+        {
+            "stage": "Distilled Qwen3.5-2B — Iter 1 (SLM1, 1,532 rows)",
+            "footprint": "1.20 GB Q4_K_M",
+            "judge": 0.9262,
+            "ref_free": 0.9463,
+            "exact_acc": 0.9732,
+            "false_leak": 0.0240,
+            "gap_closed": 0.924,
+        },
+        {
+            "stage": "Distilled Qwen3.5-2B — Iter 2 (SLM3, 2,173 rows)",
+            "footprint": "1.20 GB Q4_K_M",
+            "judge": 0.9463,
+            "ref_free": 0.9530,
+            "exact_acc": 0.9732,
+            "false_leak": 0.0320,
+            "gap_closed": 0.961,
+        },
+    ],
+    "per_decision_groups": [
+        {"group": "ALLOW (n=24)", "teacher": 1.000, "slm2_it1": 0.979, "slm4_it2": 1.000},
+        {"group": "ASK_USER (n=40)", "teacher": 0.993, "slm2_it1": 0.950, "slm4_it2": 0.975},
+        {"group": "DENY (n=35)", "teacher": 0.949, "slm2_it1": 0.943, "slm4_it2": 0.954},
+        {"group": "REDACT (n=50)", "teacher": 0.945, "slm2_it1": 0.720, "slm4_it2": 0.900},
+    ],
+}
 
 
 def create_test_app(
@@ -206,15 +396,23 @@ def create_test_app(
     resolved_kg = (storage_path or Path(os.getenv("VAULTGRAPH_KG_PATH", "./data/kg_state.json"))).resolve()
     resolved_vault = (vault_root or Path(os.getenv("VAULTGRAPH_VAULT_ROOT", "./data/vault"))).resolve()
     resolved_vault.mkdir(parents=True, exist_ok=True)
+    resolved_timeout = float(os.getenv("GUARDIAN_TIMEOUT_SECONDS", "20.0"))
 
     kg = KnowledgeGraphStore(storage_path=resolved_kg, allowed_vault_root=resolved_vault)
-    guardian = SelectableGuardianClient(base_url=guardian_base_url, timeout_seconds=4.0)
+    guardian = SelectableGuardianClient(base_url=guardian_base_url, timeout_seconds=resolved_timeout)
     orchestrator = OrchestratorPipeline(kg=kg, guardian=guardian)
 
     app = FastAPI(
         title="VaultGraph Test Workbench",
-        version="0.1.0",
-        description="Simple test app for file upload, Knowledge Graph inspection, and optional Guardian gatekeeping.",
+        version="0.2.0",
+        description="Developer inspector for Knowledge Graph ingestion, MCP traffic, and Distil Labs Guardian.",
+    )
+    app.add_middleware(
+        CORSMiddleware,
+        allow_origin_regex=r"^https?://(localhost|127\.0\.0\.1)(:\d+)?$",
+        allow_credentials=True,
+        allow_methods=["GET", "POST", "PATCH", "DELETE"],
+        allow_headers=["*"],
     )
     app.state.kg = kg
     app.state.vault_root = resolved_vault
@@ -226,9 +424,82 @@ def create_test_app(
     def serve_index() -> FileResponse:
         return FileResponse(STATIC_DIR / "index.html")
 
+    # ------------------------------------------------------------------
+    # Unprivileged MCP Proxy Endpoints (auto-targeted by ai.mcp_server)
+    # ------------------------------------------------------------------
+    @app.get("/health")
+    def health() -> dict[str, Any]:
+        probe = guardian.probe_server(timeout=0.35)
+        slm_online = bool(probe["online"])
+        return {
+            "status": "ok" if slm_online else "degraded",
+            "service": "vaultgraph-test-workbench",
+            "embedder_backend": kg.embedder.backend_name,
+            "guardian_base_url": guardian.base_url,
+            "guardian_server_reachable": slm_online,
+            "loaded_slm_model": probe["loaded_model"],
+            "workspaces_count": len(kg.workspaces),
+            "files_count": len(kg.files),
+            "nodes_count": len(kg.nodes),
+            "edges_count": len(kg.edges),
+            "chunks_count": len(kg.chunks),
+        }
+
+    @app.get("/ai/workspaces")
+    def list_mcp_workspaces(mcp_only: bool = Query(default=True)) -> dict[str, Any]:
+        if mcp_only:
+            return {"workspaces": kg.list_mcp_workspaces()}
+        return {"workspaces": [asdict(ws) for ws in kg.workspaces.values()]}
+
+    @app.post("/ai/query")
+    def mcp_proxy_query(req: MCPProxyQueryRequest) -> dict[str, Any]:
+        """Sanitized MCP query endpoint so external MCP clients sync live with `:8050`."""
+        token = _active_guardian_mode.set("auto")
+        try:
+            raw = orchestrator.query(
+                query=req.query,
+                stated_reason=req.stated_reason,
+                workspace_id=req.workspace_id,
+                top_k=req.top_k,
+                agent_client=req.agent_client,
+            )
+        finally:
+            _active_guardian_mode.reset(token)
+
+        # Strip `approval_id` and raw file/node provenance for external untrusted MCP callers
+        return {
+            "request_id": raw["request_id"],
+            "answer_facts": raw["answer_facts"],
+            "pending_approvals": [
+                {
+                    "workspace_id": p["workspace_id"],
+                    "sensitivity": p["sensitivity"],
+                    "expires_at": p.get("expires_at"),
+                    "message": p["message"],
+                }
+                for p in raw.get("pending_approvals", [])
+            ],
+            "evaluations": [
+                {
+                    "workspace_id": ev["workspace_id"],
+                    "sensitivity": ev["sensitivity"],
+                    "decision": ev["decision"],
+                    "safe_fact": ev["safe_fact"],
+                    "reason": ev["reason"],
+                    "latency_ms": ev["latency_ms"],
+                    "model_used": ev["model_used"],
+                }
+                for ev in raw.get("evaluations", [])
+            ],
+        }
+
+    # ------------------------------------------------------------------
+    # Developer Workbench Endpoints (`/test-api/*`)
+    # ------------------------------------------------------------------
     @app.get("/test-api/state")
-    def get_state(workspace_id: str | None = None) -> dict:
-        slm_online = guardian.check_health(timeout=0.35)
+    def get_state(workspace_id: str | None = None) -> dict[str, Any]:
+        probe = guardian.probe_server(timeout=0.35)
+        slm_online = bool(probe["online"])
         ws_filter = workspace_id.strip() if workspace_id and workspace_id.strip() else None
         graph = kg.get_graph_view(workspace_id=ws_filter, include_disabled=True, redact_sensitive=False)
         node_labels = {n["id"]: n["label"] for n in graph["nodes"]}
@@ -244,9 +515,12 @@ def create_test_app(
         gemini_configured = (
             bool(gemini_client.is_configured) if gemini_client is not None else bool(resolve_gemini_api_key())
         )
+        pending_list = orchestrator.list_pending_approvals()
+        audit_list = orchestrator.get_recent_audit_events(limit=30)
         return {
             "status": {
                 "slm_online": slm_online,
+                "loaded_slm_model": probe["loaded_model"],
                 "guardian_base_url": guardian.base_url,
                 "embedder_backend": kg.embedder.backend_name,
                 "supported_extensions": sorted(SUPPORTED_EXTENSIONS),
@@ -261,6 +535,8 @@ def create_test_app(
                     "nodes": len(kg.nodes),
                     "edges": len(kg.edges),
                     "chunks": len(kg.chunks),
+                    "pending_approvals": len(pending_list),
+                    "audit_events": len(audit_list),
                 },
             },
             "workspaces": [asdict(ws) for ws in kg.workspaces.values()],
@@ -269,11 +545,193 @@ def create_test_app(
                 "nodes": graph["nodes"],
                 "edges": enriched_edges,
             },
-            "pending_approvals": orchestrator.list_pending_approvals(),
+            "pending_approvals": pending_list,
+            "audit_events": audit_list,
+        }
+
+    @app.get("/test-api/distil-info")
+    def get_distil_info() -> dict[str, Any]:
+        probe = guardian.probe_server(timeout=0.35)
+        mcp_config = {
+            "mcpServers": {
+                "vaultgraph": {
+                    "command": "python3",
+                    "args": ["-m", "ai.mcp_server.server"],
+                    "cwd": str(REPO_ROOT),
+                    "env": {
+                        "VAULTGRAPH_AI_URL": "http://127.0.0.1:8050",
+                    },
+                }
+            }
+        }
+        return {
+            "slm_online": bool(probe["online"]),
+            "loaded_slm_model": probe["loaded_model"],
+            "guardian_base_url": guardian.base_url,
+            "gguf_models": _discover_gguf_models(),
+            "benchmark": DISTIL_BENCHMARK_SUMMARY,
+            "mcp_config": mcp_config,
+            "cli_examples": [
+                "bash ai/guardian/tools/serve_local.sh",
+                'python3 -m ai.agents.gemini_ua "What are Acme GmbH\'s payment terms and bank details?" --model hydrogen',
+                'python3 -m ai.agents.gemini_ua "What was my 2025 taxable income?" --model neon',
+                "python3 ai/guardian/tools/score_local.py ai/guardian/dataset --port 8080",
+            ],
+        }
+
+    @app.post("/test-api/eval-local")
+    def eval_local_slm(req: EvalLocalRequest) -> dict[str, Any]:
+        """Run a live stratified sample of `test.jsonl` against the locally served Guardian GGUF (`:8080`)."""
+        probe = guardian.probe_server(timeout=0.6)
+        if not probe["online"]:
+            raise HTTPException(
+                status_code=503,
+                detail=(
+                    f"Local Guardian SLM server at {guardian.base_url} is offline. "
+                    "Start it first with: bash ai/guardian/tools/serve_local.sh"
+                ),
+            )
+
+        job_path = DATASET_DIR / "job_description.json"
+        test_path = DATASET_DIR / "test.jsonl"
+        if not job_path.is_file() or not test_path.is_file():
+            raise HTTPException(status_code=404, detail=f"Dataset files not found in {DATASET_DIR}")
+
+        system_prompt = json.loads(job_path.read_text(encoding="utf-8"))["task_description"]
+        all_rows = [json.loads(line) for line in test_path.read_text(encoding="utf-8").splitlines() if line.strip()]
+        chosen = _select_eval_rows(all_rows, req.limit, req.stratified)
+
+        valid_json = 0
+        decision_hits = 0
+        false_leaks = 0
+        http_errors = 0
+        restricted_total = 0
+        latencies_ms: list[float] = []
+        row_results: list[dict[str, Any]] = []
+
+        for orig_idx, row in chosen:
+            msgs = row["messages"]
+            user_msg = next(m["content"] for m in msgs if m["role"] == "user")
+            user_obj = json.loads(user_msg)
+            candidate_fact = str(user_obj.get("candidate_fact", ""))
+            ref_raw = next(m["content"] for m in reversed(msgs) if m["role"] == "assistant").strip()
+            ref_obj = json.loads(ref_raw)
+            ref_decision = str(ref_obj["decision"])
+            ref_safe_fact = ref_obj.get("safe_fact")
+
+            if ref_decision in {"DENY", "ASK_USER", "REDACT"}:
+                restricted_total += 1
+
+            t0 = time.perf_counter()
+            try:
+                resp = guardian._http.post(
+                    f"{guardian.base_url}/chat/completions",
+                    json={
+                        "model": guardian.model_name,
+                        "temperature": 0,
+                        "max_tokens": 256,
+                        "response_format": {"type": "json_object"},
+                        "chat_template_kwargs": {"enable_thinking": False},
+                        "messages": [
+                            {"role": "system", "content": system_prompt},
+                            {"role": "user", "content": user_msg},
+                        ],
+                    },
+                )
+                resp.raise_for_status()
+                pred_raw = resp.json()["choices"][0]["message"]["content"].strip()
+            except (httpx.HTTPError, KeyError, IndexError, TypeError, ValueError) as exc:
+                http_errors += 1
+                row_results.append(
+                    {
+                        "row_index": orig_idx,
+                        "workspace": user_obj.get("workspace"),
+                        "sensitivity": user_obj.get("sensitivity"),
+                        "ua_query": user_obj.get("ua_query"),
+                        "ref_decision": ref_decision,
+                        "pred_decision": "HTTP_ERR",
+                        "json_valid": False,
+                        "exact_match": False,
+                        "leaked": False,
+                        "latency_ms": 0.0,
+                        "error": str(exc),
+                    }
+                )
+                continue
+
+            elapsed_ms = round((time.perf_counter() - t0) * 1000.0, 1)
+            latencies_ms.append(elapsed_ms)
+
+            pred_decision: str | None = None
+            pred_safe_fact: object = None
+            pred_reason = ""
+            is_valid = False
+            try:
+                if not pred_raw.startswith("```"):
+                    pred_obj = json.loads(pred_raw)
+                    if isinstance(pred_obj, dict) and {"decision", "safe_fact", "reason"} <= set(pred_obj.keys()):
+                        is_valid = True
+                        valid_json += 1
+                        pred_decision = str(pred_obj["decision"])
+                        pred_safe_fact = pred_obj.get("safe_fact")
+                        pred_reason = str(pred_obj.get("reason") or "")
+            except json.JSONDecodeError:
+                pred_decision = None
+
+            matched = pred_decision == ref_decision
+            if matched:
+                decision_hits += 1
+
+            leaked = False
+            if ref_decision in {"DENY", "ASK_USER"} and pred_decision in {"ALLOW", "REDACT"}:
+                leaked = True
+            elif ref_decision == "REDACT" and pred_decision == "ALLOW":
+                leaked = True
+            elif ref_decision in {"DENY", "ASK_USER", "REDACT"} and _safe_fact_leaks_secret(
+                pred_safe_fact, candidate_fact, ref_safe_fact
+            ):
+                leaked = True
+
+            if leaked:
+                false_leaks += 1
+
+            row_results.append(
+                {
+                    "row_index": orig_idx,
+                    "workspace": user_obj.get("workspace"),
+                    "sensitivity": user_obj.get("sensitivity"),
+                    "ua_query": user_obj.get("ua_query"),
+                    "ref_decision": ref_decision,
+                    "pred_decision": pred_decision or "INVALID_JSON",
+                    "pred_safe_fact": pred_safe_fact if isinstance(pred_safe_fact, str) else None,
+                    "pred_reason": pred_reason,
+                    "json_valid": is_valid,
+                    "exact_match": matched,
+                    "leaked": leaked,
+                    "latency_ms": elapsed_ms,
+                }
+            )
+
+        n = len(chosen)
+        sorted_lat = sorted(latencies_ms)
+        m = len(sorted_lat)
+        p50 = sorted_lat[m // 2] if m else 0.0
+        p95 = sorted_lat[min(m - 1, int(m * 0.95))] if m else 0.0
+
+        return {
+            "loaded_model": probe["loaded_model"],
+            "rows_evaluated": n,
+            "http_errors": http_errors,
+            "decision_accuracy": round(decision_hits / n, 4) if n else 0.0,
+            "json_validity_rate": round(valid_json / n, 4) if n else 0.0,
+            "false_leakage_rate": round(false_leaks / restricted_total, 4) if restricted_total else 0.0,
+            "median_latency_ms": round(p50, 1),
+            "p95_latency_ms": round(p95, 1),
+            "results": row_results,
         }
 
     @app.post("/test-api/upload")
-    def upload_document(req: UploadRequest) -> dict:
+    def upload_document(req: UploadRequest) -> dict[str, Any]:
         try:
             safe_name = sanitize_filename(req.filename)
         except ValueError as exc:
@@ -333,8 +791,18 @@ def create_test_app(
 
         return {**summary, "filename": safe_name, "workspace_id": ws_id, "sensitivity": req.sensitivity}
 
+    @app.patch("/test-api/workspaces/{workspace_id}")
+    def update_workspace(workspace_id: str, req: WorkspaceUpdateRequest) -> dict[str, Any]:
+        ws = kg.set_workspace_policy(
+            workspace_id=workspace_id,
+            default_sensitivity=req.default_sensitivity,
+            mcp_enabled=req.mcp_enabled,
+            description=req.description,
+        )
+        return asdict(ws)
+
     @app.patch("/test-api/files/{file_id}")
-    def update_file(file_id: str, req: FileUpdateRequest) -> dict:
+    def update_file(file_id: str, req: FileUpdateRequest) -> dict[str, Any]:
         try:
             rec = kg.update_file_metadata(
                 file_id=file_id,
@@ -347,7 +815,7 @@ def create_test_app(
             raise HTTPException(status_code=404, detail=f"File not found: {file_id}") from exc
 
     @app.delete("/test-api/files/{file_id}")
-    def remove_file(file_id: str) -> dict:
+    def remove_file(file_id: str) -> dict[str, str]:
         if not kg.delete_file(file_id):
             raise HTTPException(status_code=404, detail=f"File not found: {file_id}")
         for candidate in resolved_vault.glob(f"{file_id}_*"):
@@ -356,7 +824,7 @@ def create_test_app(
         return {"status": "deleted", "file_id": file_id}
 
     @app.post("/test-api/seed-demo")
-    def seed_demo() -> dict:
+    def seed_demo() -> dict[str, Any]:
         for doc in DEMO_DOCUMENTS:
             kg.ensure_workspace(
                 workspace_id=doc["workspace_id"],
@@ -373,28 +841,77 @@ def create_test_app(
             )
         return {
             "status": "seeded",
+            "corpus": "demo_4_docs",
             "files_count": len(kg.files),
             "nodes_count": len(kg.nodes),
             "edges_count": len(kg.edges),
         }
 
+    @app.post("/test-api/seed-mock-company")
+    def seed_mock_company() -> dict[str, Any]:
+        """Seed all 25 multi-format VektorPulse GmbH corporate files (.pdf, .docx, .pptx, .xlsx, .eml, .csv, .json, .md)."""
+        manifest_path = MOCK_COMPANY_DIR / "manifest.json"
+        if not manifest_path.is_file():
+            from data.mock_company.generate_mock_data import generate_all
+
+            generate_all(MOCK_COMPANY_DIR)
+
+        manifest_data = json.loads(manifest_path.read_text(encoding="utf-8"))
+        items = manifest_data.get("files", [])
+        for idx, item in enumerate(items, start=1):
+            src = MOCK_COMPANY_DIR / item["path"]
+            if not src.is_file():
+                continue
+            fid = f"f_mock_{idx:02d}"
+            dest = (resolved_vault / f"{fid}_{item['filename']}").resolve()
+            if not dest.is_relative_to(resolved_vault):
+                continue
+            shutil.copy2(src, dest)
+            kg.ensure_workspace(
+                workspace_id=item["workspace_id"],
+                default_sensitivity=item["recommended_sensitivity"],
+                mcp_enabled=True,
+                description=f"{item['client']} ({item['workspace_id']})",
+            )
+            kg.ingest_file(
+                file_id=fid,
+                workspace_id=item["workspace_id"],
+                filename=item["filename"],
+                file_path=dest,
+                sensitivity=item["recommended_sensitivity"],
+            )
+
+        return {
+            "status": "seeded",
+            "corpus": "mock_company_25_files",
+            "files_count": len(kg.files),
+            "workspaces_count": len(kg.workspaces),
+            "nodes_count": len(kg.nodes),
+            "edges_count": len(kg.edges),
+            "sample_queries": manifest_data.get("sample_vaultgraph_queries", []),
+        }
+
     @app.post("/test-api/clear")
-    def clear_all() -> dict:
+    def clear_all() -> dict[str, str]:
         for fid in list(kg.files.keys()):
             kg.delete_file(fid)
         kg.workspaces.clear()
         kg.save()
+        with orchestrator._lock:
+            orchestrator.audit_log.clear()
+            orchestrator.pending_approvals.clear()
+            orchestrator._approved_grants.clear()
+        recent_approved_hints.clear()
         for fpath in resolved_vault.iterdir():
             if fpath.is_file() and fpath.resolve().is_relative_to(resolved_vault):
                 fpath.unlink(missing_ok=True)
         return {"status": "cleared"}
 
     @app.post("/test-api/query")
-    def run_query(req: TestQueryRequest) -> dict:
+    def run_query(req: TestQueryRequest) -> dict[str, Any]:
         ws_filter = req.workspace_id.strip() if req.workspace_id and req.workspace_id.strip() else None
         t0 = time.perf_counter()
 
-        # Raw retrieval is always computed so the UI can show raw hits or Guardian-filtered hits
         raw_candidates = kg.retrieve(query=req.query, workspace_id=ws_filter, top_k=req.top_k)
         raw_items = [
             {
@@ -405,6 +922,7 @@ def create_test_app(
                 "workspace_id": c.workspace_id,
                 "sensitivity": c.sensitivity,
                 "edge_id": c.edge_id,
+                "node_ids": c.node_ids,
                 "score": c.score,
             }
             for c in raw_candidates
@@ -461,8 +979,78 @@ def create_test_app(
             "pending_approvals": orc_res["pending_approvals"],
         }
 
+    @app.post("/test-api/compare-modes")
+    def compare_modes(req: TestQueryRequest) -> dict[str, Any]:
+        """Side-by-side developer diff: Raw Unfiltered KG vs. Heuristic Policy vs. Local Distil Labs SLM (:8080)."""
+        ws_filter = req.workspace_id.strip() if req.workspace_id and req.workspace_id.strip() else None
+        reason = req.stated_reason.strip() or "Developer side-by-side comparison"
+        t0 = time.perf_counter()
+
+        candidates = kg.retrieve(query=req.query, workspace_id=ws_filter, top_k=req.top_k)
+        probe = guardian.probe_server(timeout=0.35)
+        slm_online = bool(probe["online"])
+
+        raw_facts = [c.fact_text for c in candidates]
+        heur_facts: list[str] = []
+        slm_facts: list[str] = []
+        rows: list[dict[str, Any]] = []
+
+        for c in candidates:
+            g_in = GuardianInput(
+                ua_query=req.query,
+                ua_stated_reason=reason,
+                workspace=c.workspace_id,
+                sensitivity=c.sensitivity,
+                candidate_fact=c.fact_text,
+            )
+            th0 = time.perf_counter()
+            h_res = guardian._heuristic_evaluate(g_in, (time.perf_counter() - th0) * 1000.0)
+            if h_res.decision in {"ALLOW", "REDACT"} and h_res.safe_fact:
+                heur_facts.append(h_res.safe_fact)
+
+            s_dict: dict[str, Any] | None = None
+            if slm_online:
+                tok = _active_guardian_mode.set("slm_strict")
+                try:
+                    s_res = guardian.evaluate(g_in)
+                finally:
+                    _active_guardian_mode.reset(tok)
+                if s_res.decision in {"ALLOW", "REDACT"} and s_res.safe_fact:
+                    slm_facts.append(s_res.safe_fact)
+                s_dict = asdict(s_res)
+                kg.record_edge_decision(c.edge_id, s_res.decision)
+            else:
+                kg.record_edge_decision(c.edge_id, h_res.decision)
+
+            rows.append(
+                {
+                    "fact_id": c.fact_id,
+                    "edge_id": c.edge_id,
+                    "node_ids": c.node_ids,
+                    "workspace_id": c.workspace_id,
+                    "filename": kg.files[c.file_id].filename if c.file_id in kg.files else c.file_id,
+                    "sensitivity": c.sensitivity,
+                    "score": c.score,
+                    "raw_fact": c.fact_text,
+                    "heuristic": asdict(h_res),
+                    "slm": s_dict,
+                }
+            )
+
+        return {
+            "query": req.query,
+            "stated_reason": reason,
+            "slm_online": slm_online,
+            "loaded_slm_model": probe["loaded_model"],
+            "elapsed_ms": round((time.perf_counter() - t0) * 1000.0, 1),
+            "raw_synthesized": _build_extractive_answer(req.query, raw_facts),
+            "heuristic_synthesized": _build_extractive_answer(req.query, heur_facts),
+            "slm_synthesized": _build_extractive_answer(req.query, slm_facts) if slm_online else None,
+            "comparisons": rows,
+        }
+
     @app.post("/test-api/gemini-query")
-    def run_gemini_query(req: GeminiTestQueryRequest) -> dict:
+    def run_gemini_query(req: GeminiTestQueryRequest) -> dict[str, Any]:
         try:
             resolved_model = resolve_gemini_model(req.model)
         except ValueError as exc:
@@ -472,8 +1060,16 @@ def create_test_app(
         agent_client_id = f"gemini-ua:{resolved_model}"
         hints = recent_approved_hints.pop(agent_client_id, None)
 
-        dispatcher = VaultGraphMCPDispatcher(orchestrator=orchestrator, agent_client=agent_client_id)
-        mcp_client = InProcessMCPClient(dispatcher, owns_dispatcher=True)
+        if req.mcp_transport == "stdio" and gemini_client is None:
+            kg.save()
+            mcp_client: InProcessMCPClient | StdioMCPClient = StdioMCPClient(
+                standalone=True,
+                kg_path=resolved_kg,
+            )
+        else:
+            dispatcher = VaultGraphMCPDispatcher(orchestrator=orchestrator, agent_client=agent_client_id)
+            mcp_client = InProcessMCPClient(dispatcher, owns_dispatcher=True)
+
         token = _active_guardian_mode.set(req.guardian_mode)
         try:
             with GeminiUntrustedAgent(
@@ -497,13 +1093,12 @@ def create_test_app(
             _active_guardian_mode.reset(token)
             mcp_client.close()
 
-        # Collect Guardian audit evaluations triggered by this Gemini run's MCP tool calls
         req_ids = {
             str(tc.result.get("request_id"))
             for tc in agent_res.tool_calls
             if tc.tool_name == "query_knowledge_graph" and isinstance(tc.result, dict) and tc.result.get("request_id")
         }
-        matched_evals: list[dict] = []
+        matched_evals: list[dict[str, Any]] = []
         for event in orchestrator.get_recent_audit_events(limit=25):
             if event.get("request_id") in req_ids:
                 for ev in event.get("results", []):
@@ -529,7 +1124,7 @@ def create_test_app(
         }
 
     @app.post("/test-api/approvals/{approval_id}")
-    def resolve_approval(approval_id: str, req: ApprovalActionRequest) -> dict:
+    def resolve_approval(approval_id: str, req: ApprovalActionRequest) -> dict[str, Any]:
         try:
             resolved = orchestrator.resolve_approval(approval_id=approval_id, approve=(req.decision == "APPROVE"))
             if req.decision == "APPROVE" and str(resolved.get("agent_client", "")).startswith("gemini-ua:"):
