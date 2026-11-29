@@ -1,5 +1,0 @@
-substation_id,region,asset_type,capacity_mw,storage_mwh,inverter_vendor,status,next_inspection
-SUB-BB-01,Brandenburg Prignitz,Onshore Wind,120,0,Enercon E-160,ONLINE,2027-02-10
-SUB-BB-04,Brandenburg Cottbus-North,Hybrid Wind + LFP BESS,95,120,SMA Sunny Central,ONLINE,2026-12-05
-SUB-ST-02,Saxony-Anhalt Magdeburg,Onshore Wind,140,0,Vestas V162,ONLINE,2027-03-18
-SUB-MV-03,Mecklenburg Rostock-South,Grid-Scale LFP BESS,65,60,Fluence Gridstack,MAINTENANCE,2026-12-02

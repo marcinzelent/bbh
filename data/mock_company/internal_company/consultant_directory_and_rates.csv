@@ -1,6 +1,0 @@
-employee_id,full_name,role,primary_client,daily_bill_rate_eur,base_salary_eur,email,phone
-EMP-2041,Priya Nair,Principal AI Architect,VerdePulse Energy SE,1850,"EUR 152,000 base salary",p.nair@vektorpulse.de,+49 30 9981221
-EMP-3018,Dr. Tobias Lindner,Principal Cloud Architect,Helios MedTech AG,1800,"EUR 149,000 base salary",t.lindner@vektorpulse.de,+49 30 9981245
-EMP-4091,Lukas Weber,Senior Distributed Systems Eng,Nordstern Bank AG,1520,"EUR 116,000 base salary",l.weber@vektorpulse.de,+49 30 9981290
-EMP-4112,Constantin Richter,Lead Security & DORA Specialist,Nordstern Bank AG,1680,"EUR 134,000 base salary",c.richter@vektorpulse.de,+49 30 9981304
-EMP-4205,Svenja Brandt,Site Reliability Lead,Baltic Freight Logistics GmbH,1450,"EUR 111,000 base salary",s.brandt@vektorpulse.de,+49 172 8834190

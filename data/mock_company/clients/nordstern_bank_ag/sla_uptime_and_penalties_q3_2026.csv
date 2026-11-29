@@ -1,6 +1,0 @@
-month,service,target_uptime_pct,actual_uptime_pct,p99_latency_ms,p1_incidents,sla_credit_eur
-2026-07,sepa-router-service,99.99,99.995,142,0,0
-2026-08,sepa-router-service,99.99,99.992,149,0,0
-2026-09,sepa-router-service,99.99,99.971,218,1,8500
-2026-10,sepa-router-service,99.99,99.998,136,0,0
-2026-11,fraud-scoring-api,99.95,99.989,11,0,0
