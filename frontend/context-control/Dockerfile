@@ -2,8 +2,8 @@ FROM nginx:1.28-alpine-slim
 
 RUN rm -rf /usr/share/nginx/html/* /etc/nginx/conf.d/*
 
-COPY nginx.conf /etc/nginx/nginx.conf
-COPY --chown=nginx:nginx index.html styles.css app.js attachments.js chats.js data.js document.js services.js workspace.js /usr/share/nginx/html/
+COPY --chmod=644 nginx.conf /etc/nginx/nginx.conf
+COPY --chown=nginx:nginx index.html styles.css file-library.css file-library.js app.js attachments.js chats.js data.js document.js services.js workspace.js /usr/share/nginx/html/
 COPY --chown=nginx:nginx assets/ /usr/share/nginx/html/assets/
 
 USER nginx

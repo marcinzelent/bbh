@@ -48,14 +48,14 @@ window.ContextServices = (() => {
     return parts;
   }
 
-  function selectSections(prompt, docs) {
+  function selectSections(prompt, docs, getSections = sections) {
     const query = normalize(prompt);
     const terms = [...new Set(query.match(/[a-z0-9]{3,}/g) || [])].filter(word => !commonWords.has(word));
     const namedDocs = docs.filter((doc) => {
       const names = [doc.name.replace(/\.md$/i, ''), doc.title, ...doc.terms];
       return names.some(name => new RegExp(`(^|[^a-z0-9])${normalize(name).replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}`).test(query));
     });
-    let ranked = (namedDocs.length ? namedDocs : docs).flatMap(doc => sections(doc).map(section => {
+    let ranked = (namedDocs.length ? namedDocs : docs).flatMap(doc => getSections(doc).map(section => {
       const heading = normalize(section.heading);
       const body = normalize(section.text);
       const score = terms.reduce((total, term) => total + (heading.includes(term) ? 6 : 0) + (body.includes(term) ? 1 : 0), 0);
@@ -65,7 +65,7 @@ window.ContextServices = (() => {
     if (ranked[0]?.score) {
       return ranked.filter(item => item.score >= Math.max(1, ranked[0].score / 2)).slice(0, 3).map(item => item.section);
     }
-    return namedDocs.flatMap(doc => sections(doc).slice(0, 1)).slice(0, 3);
+    return namedDocs.flatMap(doc => getSections(doc).slice(0, 1)).slice(0, 3);
   }
 
   function simulate(state, { prompt, agentId, date = now(), actor }) {
