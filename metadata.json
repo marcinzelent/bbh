@@ -1,0 +1,6 @@
+{
+  "name": "Local-First Privacy Vault & Guardian Agent",
+  "description": "Zero-trust local privacy vault, FTS5 retrieval, three-layer Guardian PII/secret firewall, MCP middleman, and stateless Frontier LLM re-hydration workbench.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
