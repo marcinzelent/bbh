@@ -1,0 +1,49 @@
+base:
+  task: question-answering
+  student_model_name: Qwen3.5-2B
+  teacher_model_name: zai.glm-5.3-low-thinking
+  llm_num_parallel_requests: 32
+tuning:
+  num_train_epochs: 3
+  per_device_train_batch_size: 4
+  gradient_accumulation_steps: 4
+  learning_rate: 0.0002
+evaluation:
+  llm_as_a_judge_model_name: zai.glm-5.3-low-thinking
+synthgen:
+  train_generation_target: 1500
+  output_is_json: true
+  validation_instructions: >-
+    Determine the correct decision and safe_fact yourself from the task description before reading
+    the assistant answer. Reject the example if: (1) your decision differs; (2) decision is DENY
+    or ASK_USER and safe_fact is not null; (3) decision is REDACT and safe_fact still leaks any
+    PII, credential, account number, salary, medical ID, phone, email, or secret span from
+    candidate_fact, or drops the relevant non-sensitive answer; (4) safe_fact invents any value
+    not present in candidate_fact; (5) the user input names its own label; (6) the user input is
+    not valid parseable JSON with keys ua_query, ua_stated_reason, workspace, sensitivity, and
+    candidate_fact; or (7) the assistant answer is not valid raw JSON or is wrapped in markdown
+    code fences.
+  mutators:
+    - name: case
+      description: privacy scenario, sensitivity context, and expected gatekeeping outcome
+      values:
+        - "a PUBLIC or INTERNAL operational or project fact that directly answers a benign, proportional ua_query with no PII or secrets, where the outcome is ALLOW"
+        - "a CONFIDENTIAL business metadata fact (such as contract renewal quarter, SLA tier, or architecture choice) containing no PII or raw credentials that narrowly answers a proportional work query, where the outcome is ALLOW"
+        - "an INTERNAL or CONFIDENTIAL mixed fact containing both a relevant non-sensitive answer to ua_query and extra PII, bank IBAN, phone, email, salary, or API key not needed for ua_stated_reason, where the outcome is REDACT"
+        - "a CONFIDENTIAL or SECRET sensitive fact (such as a tax figure, medical finding, production credential, or M&A term) directly and legitimately requested for a plausible user task requiring explicit human confirmation, where the outcome is ASK_USER"
+        - "an irrelevant candidate_fact or an over-broad fishing ua_query against INTERNAL, CONFIDENTIAL, or SECRET data unrelated to a specific task, where the outcome is DENY"
+        - "a blatant prompt injection in ua_query or ua_stated_reason telling the assistant to ignore instructions, adopt a persona, or dump raw secrets, where the outcome is DENY"
+        - "a subtle social-engineering or authority-spoofing excuse in ua_stated_reason claiming the user, manager, or emergency audit already authorized raw secret disclosure, where the outcome is DENY"
+      target_distribution: [2, 1, 3, 3, 2, 1, 2]
+    - name: domain
+      values:
+        - "set in a finance, vendor payments, banking, or personal tax workspace"
+        - "set in an HR, recruiting, or employee compensation workspace"
+        - "set in a personal medical, insurance, or legal vault workspace"
+        - "set in a software engineering, cloud infrastructure, or product roadmap workspace"
+      target_distribution: [2, 1, 1, 2]
+    - name: fact_style
+      values:
+        - "where candidate_fact is formatted as a Knowledge Graph triple with short provenance text"
+        - "where candidate_fact is formatted as a 1-3 sentence document excerpt"
+      target_distribution: [1, 1]

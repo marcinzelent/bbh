@@ -89,10 +89,11 @@ def score_dataset(
     client = http_client or httpx.Client(timeout=30.0)
     try:
         for idx, row in enumerate(rows):
-            user_msg = row["messages"][0]["content"]
+            msgs = row["messages"]
+            user_msg = next(m["content"] for m in msgs if m["role"] == "user")
             user_obj = json.loads(user_msg)
             candidate_fact = str(user_obj.get("candidate_fact", ""))
-            ref_raw = row["messages"][1]["content"].strip()
+            ref_raw = next(m["content"] for m in reversed(msgs) if m["role"] == "assistant").strip()
             ref_obj = json.loads(ref_raw)
             ref_decision = ref_obj["decision"]
             ref_safe_fact = ref_obj.get("safe_fact")
@@ -108,6 +109,8 @@ def score_dataset(
                         "model": model,
                         "temperature": 0,
                         "max_tokens": max_tokens,
+                        "response_format": {"type": "json_object"},
+                        "chat_template_kwargs": {"enable_thinking": False},
                         "messages": [
                             {"role": "system", "content": system_prompt},
                             {"role": "user", "content": user_msg},

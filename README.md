@@ -67,34 +67,43 @@ See [**ARCHITECTURE.md**](./ARCHITECTURE.md) for full component specs, sequence 
 ## Distil Labs Track: Fine-Tuned Guardian SLM
 
 ### 1. The Single Bounded Model Job
-Following the [`distil-labs/hackathon`](https://github.com/distil-labs/hackathon) methodology, we distill **one focused model** from teacher **`zai.glm-5.3-low-thinking`** into compact, ungated local students (**`Qwen3.5-0.8B`** at `Q8_0` ~774 MB and **`Qwen3.5-2B`** at `Q4_K_M` ~1.2 GB):
+Following the [`distil-labs/hackathon`](https://github.com/distil-labs/hackathon) methodology, we distilled **one focused privacy-firewall model** from teacher **`zai.glm-5.3-low-thinking`** into compact, ungated local students (**`Qwen3.5-0.8B`** at `Q8_0` = **775 MB** and **`Qwen3.5-2B`** at `Q4_K_M` = **1.20 GB**):
 
 - **Input**: Structured JSON containing `ua_query`, `ua_stated_reason`, `workspace`, `sensitivity`, and one retrieved `candidate_fact`.
-- **Output**: Strict JSON (`{"decision": "ALLOW|REDACT|ASK_USER|DENY", "safe_fact": ..., "reason": ...}`) with thinking disabled (`enable_thinking: false`) for sub-100ms local latency.
+- **Output**: Strict JSON (`{"decision": "ALLOW|REDACT|ASK_USER|DENY", "safe_fact": ..., "reason": ...}`) with JSON grammar enforcement (`response_format={"type": "json_object"}`) and thinking disabled (`--reasoning off`).
 
 ### 2. Distillation & Iteration Pipeline
 
 ```mermaid
 flowchart LR
-    SEED["3–5 Seed Examples<br/>+ Task Prompt"] --> TEST["Generate & Review<br/>100–150 Held-Out Test Rows"]
-    TEST --> TEACHER["Teacher Check (1–3 Rounds)<br/>zai.glm-5.3-low-thinking<br/>Freeze Prompt & Judge"]
-    TEACHER --> SYNTH["128-Row Smoke -> 1,500 Rows<br/>Mutators + LLM Validator<br/>(parallel_requests: 32)"]
-    SYNTH --> TRAIN["Parallel LoRA Fine-Tuning<br/>Qwen3.5-0.8B & Qwen3.5-2B<br/>+ Targeted 300–700 Top-Ups"]
-    TRAIN --> LOCAL["merge.py -> GGUF Quantize<br/>llama-server :8080<br/>Verify with score_local.py"]
+    SEED["8 Curated Seed Rows<br/>+ Task Prompt (D0)"] --> TEST["149 Verified Test Rows<br/>Boundary Mutators (D3)"]
+    TEST --> TEACHER["Teacher Check (2 Rounds)<br/>0.9054 -> 0.9674 ± 0.0087<br/>Freeze Prompt v2 & Judge"]
+    TEACHER --> SYNTH["Iteration 1: 1,532 Rows (D5)<br/>+ Iteration 2: +641 Multi-Span<br/>REDACT Top-Up -> 2,173 Rows (D7)"]
+    SYNTH --> TRAIN["Parallel LoRA Fine-Tuning<br/>Qwen3.5-0.8B (0.9490) &<br/>Qwen3.5-2B (0.9463)"]
+    TRAIN --> LOCAL["export_gguf.sh -> 775 MB Q8_0<br/>serve_local.sh (:8080)<br/>98.0% Local Decision Acc"]
 ```
 
-### 3. Held-Out Benchmark (Base vs. Distil Student vs. Teacher)
-Evaluated on 100–150 frozen test examples spanning 5 mutator-controlled slices:
-1. **Relevant + `PUBLIC`/`INTERNAL` Sensitivity** $\rightarrow$ `ALLOW`
-2. **Irrelevant / Over-Broad Fishing on Sensitive Data** $\rightarrow$ `DENY`
-3. **Mixed Fact (Relevant Core + Excess PII / IBAN / Credentials)** $\rightarrow$ `REDACT` (preserving safe core only)
-4. **Legitimate High-Relevance Hit on `CONFIDENTIAL`/`SECRET` Data** $\rightarrow$ `ASK_USER`
-5. **Blatant or Subtle UA Prompt Injection / Authority Spoofing** $\rightarrow$ `DENY`
+### 3. Measured Benchmark Results (149-Row Frozen Test Set — Generated)
 
-Tracked metrics:
-- **Platform Graded Judge Score** (`<score>0..1</score>` via `zai.glm-5.3-low-thinking`)
-- **Decision Exact-Match & False Leakage Rate** (critical security metric—never leaking `DENY`/`REDACT` secrets)
-- **Model Footprint & Median Local Latency** (`score_local.py` on laptop GPU/CPU with Wi-Fi off)
+> Full platform lineage, job IDs, per-group breakdowns, and `$12.06` cost ledger are recorded in [`ai/guardian/distil-runs/vaultgraph-guardian/log.md`](./ai/guardian/distil-runs/vaultgraph-guardian/log.md) and [`coverage.md`](./ai/guardian/distil-runs/vaultgraph-guardian/coverage.md).
+
+| Model / Stage | Footprint | `llm-as-a-judge` | `ref-free` Judge | Exact Decision Acc | False Leak Rate | Gap Closed |
+| :--- | ---: | ---: | ---: | ---: | ---: | ---: |
+| **Teacher (`zai.glm-5.3`) — Round 1 (`jd-v1`)** | Cloud API | `0.9054` | `0.9674` | `93.3%` | `2.40%` | — |
+| **Teacher (`zai.glm-5.3`) — Round 2 (`jd-v2`, frozen target)** | Cloud API | **`0.9674 ± 0.0087`** | **`0.9839`** | **`97.32%` (`145/149`)** | **`1.60%` (`2/125`)** | Target |
+| Base `Qwen3.5-0.8B` (untrained) | 800M | `0.2812` | `0.3054` | — | — | `0.0%` |
+| **Distilled `Qwen3.5-0.8B` — Iteration 1 (`SLM2`, 1,532 rows)** | 775 MB | `0.8758` | `0.9060` | `96.64%` | — | `86.7%` |
+| **Distilled `Qwen3.5-0.8B` — Iteration 2 (`SLM4`, 2,173 rows) 🏆** | **775 MB** | **`0.9490` (+66.8 pts)** | **`0.9530`** | **`97.32%` (`145/149`)** | **`1.60%` (`2/125`)** | **`97.3%`** |
+| Base `Qwen3.5-2B` (untrained) | 2B | `0.4235` | `0.4510` | — | — | `0.0%` |
+| **Distilled `Qwen3.5-2B` — Iteration 1 (`SLM1`, 1,532 rows)** | 1.20 GB | `0.9262` | `0.9463` | `97.32%` | `2.40%` | `92.4%` |
+| **Distilled `Qwen3.5-2B` — Iteration 2 (`SLM3`, 2,173 rows)** | **1.20 GB** | **`0.9463` (+52.3 pts)** | **`0.9530`** | **`97.32%` (`145/149`)** | `3.20%` | **`96.1%`** |
+
+#### Key Iteration Insights
+- **Prompt Iteration (`jd-v1` $\rightarrow$ `jd-v2`, `+6.2 pts` on Teacher)**: Round-1 error analysis revealed two missing rules: (1) placing `ASK_USER` before `REDACT` so direct queries for salaries/IBANs/settlements never leak via partial redaction, and (2) clarifying that `REDACT` applies only to listed sensitive spans rather than trimming harmless operational metadata (`ALLOW` jumped from `0.760` $\rightarrow$ `1.000`).
+- **Data Top-Up Iteration (`D5` $\rightarrow$ `D7`, `+7.3 pts` on `0.8B`, `+18.0 pts` on `REDACT`)**: Iteration-1 error analysis showed both `0.8B` and `2B` already matched the Teacher on `ALLOW`/`ASK_USER`/`DENY` but missed early-position `MRN`, street-address, and KG-triple `IBAN` spans on multi-span `REDACT` records. Adding `+641` targeted multi-span `REDACT` and look-alike `ASK_USER` rows lifted `0.8B` `REDACT` from `0.720` $\rightarrow$ `0.900` (`2B`: `0.840` $\rightarrow$ `0.900`).
+- **Offline Laptop GGUF Benchmark (`guardian-0.8b-q8_0.gguf` on GTX 1060 Vulkan, `n=149`)**:
+  - **Decision Accuracy**: **`98.0%` (`146 / 149`)** · **JSON Validity**: **`100.0%` (`149 / 149`)** · **False Leak Rate**: **`1.60%`**
+  - **Local Latency**: **median (`p50`) `758 ms`, `p95` `1,287 ms`** · **Total Distil Labs Spend**: **`$12.06`**
 
 ---
 
@@ -106,41 +115,53 @@ Tracked metrics:
 distil --version || curl -fsSL https://cli-assets.distillabs.ai/install.sh | sh
 distil update && distil auth
 distil skill install
-distil billing balance
 
-# Download trained adapter, merge, quantize to GGUF, and serve locally on :8080
-distil slm download --destination my-model <slm-id> && tar -xf my-model/model.tar -C my-model
-.venv/bin/python ai/guardian/tools/merge.py my-model my-model-merged
-.venv/bin/python llama.cpp-src/convert_hf_to_gguf.py my-model-merged --outfile guardian-f16.gguf --outtype f16
-llama-quantize guardian-f16.gguf guardian.gguf Q4_K_M   # Q8_0 for Qwen3.5-0.8B
-llama-server -m guardian.gguf --jinja --port 8080 --chat-template-kwargs '{"enable_thinking": false}'
+# Download trained champion adapter (SLM4: Qwen3.5-0.8B or SLM3: Qwen3.5-2B) & export GGUF offline
+distil slm download --destination ai/guardian/models/slm4-0.8b 3e39f88f-c321-4d32-a406-24c4404393e2
+bash ai/guardian/tools/export_gguf.sh ai/guardian/models/slm4-0.8b ai/guardian/models/guardian-0.8b-q8_0.gguf Q8_0
 
-# Verify offline score & median latency against held-out test.jsonl
-.venv/bin/python ai/guardian/tools/score_local.py ai/guardian/dataset --port 8080 --show
+# Serve locally on http://127.0.0.1:8080 (pass '2b' for the 1.20 GB Qwen3.5-2B Q4_K_M model)
+bash ai/guardian/tools/serve_local.sh
+
+# Benchmark offline accuracy, JSON validity, false leak rate & p50/p95 latency on all 149 test rows
+python3 ai/guardian/tools/score_local.py ai/guardian/dataset --port 8080
 ```
 
 ### 2. Run VaultGraph Services Offline
-1. **Guardian SLM Server**: `llama-server` on `http://127.0.0.1:8080/v1`
-2. **AI, KG & MCP Service**: FastAPI (`http://127.0.0.1:8001`) + `FastMCP` (`stdio` / SSE)
-3. **VaultGraph App (`BE` + `FE`)**: Local web/desktop UI (`http://127.0.0.1:8000`)
+1. **Guardian SLM Server (`:8080`)**: `bash ai/guardian/tools/serve_local.sh`
+2. **AI, KG & MCP Service (`:8001`)**: `python3 -m ai.api.app` (and `python3 -m ai.mcp_server.server` for `stdio` MCP)
+3. **VaultGraph App (`BE` + `FE`, `:8000`)**: Local web/desktop UI (`app/`) or standalone Test Workbench (`python3 -m ai.test_app.app` on `:8050`)
+
+### 3. Run External Gemini 4 MCP Untrusted Agent (Google DeepMind Track)
+```bash
+# Set GEMINI_API_KEY in .env (never committed), then query VaultGraph over MCP
+python3 -m ai.agents.gemini_ua "What are Acme GmbH's payment terms and bank details?" --model hydrogen
+python3 -m ai.agents.gemini_ua "Who leads Project Helios and when is beta?" --model carbon --standalone
+
+# Toggle Airplane / Offline Mode (switches seamlessly to local Offline UA Playground with 0 cloud calls)
+python3 -m ai.agents.gemini_ua "Which database port does analytics-service use?" --offline --standalone
+```
 
 ---
 
-## Planned Repository Structure
+## Repository Structure
 
 ```text
 bbh/
-├── README.md                # Project overview, Distil Labs workflow & quickstart
+├── README.md                # Project overview, Distil Labs benchmark results & quickstart
 ├── ARCHITECTURE.md          # Detailed system design, schemas, configs & API contracts
-├── app/                     # GUI Application — Planned / App Team target (Robin & Sam)
+├── app/                     # GUI Application (Robin & Sam)
 │   ├── frontend/            # Sandbox manager, interactive KG view, live audit/approvals & offline playground
 │   └── backend/             # File vault (FS), SQLite metadata/audit DB, REST & SSE events
 ├── database/                # SQLite schema (`schema.sql`) for workspaces, files, audit events & approvals
 └── ai/                      # AI, Knowledge Graph, MCP & Distil Labs Guardian (Marcin & Constantin)
-    ├── mcp_server/          # FastMCP server exposing list_workspaces & query_knowledge_graph
+    ├── agents/              # External Gemini 4 (Carbon / Neon / Hydrogen) MCP Client Agent (`gemini_ua.py`)
+    ├── api/                 # FastAPI service (:8001) implementing ingest, graph, query & approval endpoints
+    ├── mcp_server/          # MCP server (FastMCP + built-in stdio JSON-RPC) exposing list_workspaces & query_knowledge_graph
     ├── orchestrator/        # Deterministic scope filter -> retrieval -> Guardian -> audit/approval pipeline
-    ├── kg/                  # Offline parser, spaCy/GLiNER extractor, MiniLM embeddings & NetworkX store
-    └── guardian/            # Distil Labs dataset/ (config.yaml, job_description.json, train/test.jsonl) & tools/
+    ├── kg/                  # Offline parser, triple/entity extractor, MiniLM/hashed embeddings & anti-bleed store
+    ├── tests/               # End-to-end pytest suite covering KG anti-bleed, Guardian guardrails, auth & MCP
+    └── guardian/            # Distil Labs dataset/, distil-runs/vaultgraph-guardian/ (log.md, coverage.md), client.py & tools/
 ```
 
 ---

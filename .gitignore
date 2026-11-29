@@ -38,5 +38,8 @@ llama.cpp-bin/
 ai/guardian/models/
 ai/guardian/distil-runs/**/output/
 ai/guardian/distil-runs/**/check/
+ai/guardian/distil-runs/**/dataset-uploads/*/train.jsonl
+ai/guardian/distil-runs/**/dataset-uploads/*/test.jsonl
+!ai/guardian/distil-runs/**/dataset-uploads/root-v1/train.jsonl
 my-model/
 my-model-merged/

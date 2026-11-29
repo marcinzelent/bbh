@@ -17,6 +17,8 @@ QUANT="${3:-Q4_K_M}"
 REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../../.." && pwd)"
 VENV_PY="$REPO_ROOT/.venv/bin/python"
 LLAMA_BIN_DIR="$REPO_ROOT/llama.cpp-bin/llama-b11669"
+export HF_HUB_OFFLINE=1
+export TRANSFORMERS_OFFLINE=1
 
 if [ -f "$SLM_DIR/model.tar" ] && [ ! -d "$SLM_DIR/model-adapter" ]; then
   echo "[1/4] Extracting $SLM_DIR/model.tar..."

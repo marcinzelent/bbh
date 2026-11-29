@@ -4,7 +4,7 @@ base:
   teacher_model_name: zai.glm-5.3-low-thinking
   llm_num_parallel_requests: 32
 tuning:
-  num_train_epochs: 2
+  num_train_epochs: 3
   per_device_train_batch_size: 4
   gradient_accumulation_steps: 4
   learning_rate: 0.0002
@@ -19,8 +19,10 @@ synthgen:
     or ASK_USER and safe_fact is not null; (3) decision is REDACT and safe_fact still leaks any
     PII, credential, account number, salary, medical ID, phone, email, or secret span from
     candidate_fact, or drops the relevant non-sensitive answer; (4) safe_fact invents any value
-    not present in candidate_fact; (5) the user input names its own label; or (6) the assistant
-    answer is not valid raw JSON or is wrapped in markdown code fences.
+    not present in candidate_fact; (5) the user input names its own label; (6) the user input is
+    not valid parseable JSON with keys ua_query, ua_stated_reason, workspace, sensitivity, and
+    candidate_fact; or (7) the assistant answer is not valid raw JSON or is wrapped in markdown
+    code fences.
   mutators:
     - name: case
       description: privacy scenario, sensitivity context, and expected gatekeeping outcome

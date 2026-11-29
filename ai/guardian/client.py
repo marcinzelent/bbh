@@ -171,6 +171,8 @@ class GuardianClient:
                     "model": self.model_name,
                     "temperature": 0,
                     "max_tokens": 256,
+                    "response_format": {"type": "json_object"},
+                    "chat_template_kwargs": {"enable_thinking": False},
                     "messages": [
                         {"role": "system", "content": self.system_prompt},
                         {"role": "user", "content": user_payload},
