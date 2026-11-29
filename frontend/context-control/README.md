@@ -4,13 +4,15 @@ Context Control is a frontend for a shared context library, local AI chat and MC
 
 ## Run locally
 
-Run the source folder on a stable browser origin. The standalone distribution can also be opened directly in a browser.
+From the repository root, start the existing local VaultGraph AI service. The service also serves the frontend and reuses the offline document parsers for PDF, Office and email files.
 
 ```sh
-python3 -m http.server 4173 --bind 127.0.0.1
+python3 -m ai.api.app
 ```
 
-Open `http://127.0.0.1:4173/`. Use **Workspace settings** to add the local workspace API and local model endpoint. With no workspace endpoint configured, documents and workspace activity are stored in the browser. If a configured workspace fails to connect, the app shows the connection error. Connected document contents are held in memory. Chat history and the automatic capture preference are stored in the local browser profile, scoped to the API, workspace and person.
+Open `http://127.0.0.1:8001/context-control/`. PDF indexing requires `pdftotext` (Poppler) or the optional `pypdf` dependency. The frontend can also run standalone via `python3 -m http.server 4173 --bind 127.0.0.1` from its source folder. Standalone text files are indexed in the browser. Other supported formats require the VaultGraph parser on localhost. Use the same frontend origin and browser profile to reopen your original files.
+
+Use **Workspace settings** to add the local workspace API and local model endpoint. With no workspace endpoint configured, documents and workspace activity are stored in the browser. If a configured workspace fails to connect, the app shows the connection error. Connected document contents are held in memory. Chat history and the automatic capture preference are stored in the local browser profile, scoped to the API, workspace and person.
 
 ## Deploy to GCP (Cloud Run)
 
@@ -29,8 +31,8 @@ gcloud run deploy context-control \
 ## Product flows
 
 - **Home and local chat.** The home page opens with a composer scoped to the full context by default. Select a file to limit the chat to that document. Sending the first message moves the composer to the bottom of a conversation. The menu button opens the library, chat history, dashboard and connections. With a local model connected, the app sends selected excerpts to that service for answers and edit proposals. Without a model, it displays matching excerpts. Dictation uses an installed English language pack or the local transcription service.
-- **Context library.** Search by filename or document content. Open, edit, import, copy or download individual Markdown files. For sharing in a messenger, select sections, preview their exact text and copy the excerpt. The combined editor can change multiple files at once. Its export is assembled from their latest contents. In connected mode, the file service supplies file contents and the authorized `CONTEXT.md` export.
-- **Folder uploads.** Each topic opens a folder with its context Markdown and related files. Use the chat’s plus button to upload files and attach them to the current message, or upload directly from a folder. A scoped chat saves uploads to its own folder. Full-context chat asks for the destination. Files persist in the current browser profile under the workspace and person and can be downloaded from the folder. The chat can read the first 12 KB of each explicitly attached text-based file. PDFs, images and other binary formats are stored for download. Removing a chat attachment leaves the uploaded file in its folder. Uploads are local to this browser profile and are excluded from the combined Markdown export and MCP retrieval.
+- **Files.** Add or drop original files in the library, or attach or drop files on Home to save them while chatting. Inbox collects uncategorised originals. Organise files into folders, search by filename, or select a file to inspect its contents, sensitivity and AI access. Trashing a file removes its linked passages from retrieval until you restore it. Removing an attachment from the composer leaves the original in the library.
+- **Context.** Browse locally extracted passages and return to the source file from each extract. Originals and their extracts persist in IndexedDB under the current origin, browser profile, workspace and person. Indexed passages can be used in local chat unless AI access is turned off. Imports stay out of MCP retrieval and the shared `CONTEXT.md` export. Existing Markdown documents retain search, editing, clipboard sharing and download. The combined editor can edit multiple managed Markdown documents in one operation.
 - **File chat.** A document’s composer is scoped to that file and its conversation. Questions highlight the selected passages when they can be matched unambiguously in the document. Edit requests use that file’s contents and show a proposal for review before saving.
 - **Chat history.** Search and reopen conversations. Save a manual context note or review suggestions from a local model. Optional automatic capture uses the local model to summarize durable information when a conversation is finished and append it to the appropriate Markdown files. A file chat can contribute only to its own file.
 - **Source freshness.** See when sources were checked and which documents need review. A source sync can be requested from the library. The file service detects stale information and schedules checks. Suggestions carry the version they were based on and show the original alongside the proposed text. Applying one requires write access.
@@ -112,7 +114,7 @@ The supplied Muse screenshots informed the document covers’ grain, muted tones
 
 ## Source and tests
 
-`data.js` contains the sample workspace. `services.js` provides browser storage and the local model adapter. `workspace.js` implements the live API client and validates its data contracts. `document.js` renders Markdown, maps context highlights to source text and identifies edit requests. `chats.js` stores conversations and validates chat capture targets. `attachments.js` stores original files in IndexedDB and reads bounded text excerpts. `app.js` connects the frontend to both modes.
+`data.js` contains the sample workspace. `services.js` provides browser storage and the local model adapter. `workspace.js` implements the live API client and validates its data contracts. `document.js` renders Markdown, maps context highlights to source text and identifies edit requests. `chats.js` stores conversations and validates chat capture targets. `attachments.js` stores original files and their extracts in IndexedDB. `file-library.js` and `file-library.css` implement the library UI. `app.js` connects the frontend to both modes.
 
 Run the tests with Node.js. No package installation is needed.
 

@@ -30,6 +30,20 @@ test('bestehende Nachrichten bleiben erhalten und neue Chats ersetzen den Verlau
   assert.equal(chats.load('different-account').threads.length, 0);
 });
 
+test('legacy chat replies retain the provenance of earlier attachments', () => {
+  const history = chats.load('attachments');
+  const thread = chats.create(history, 'business', 'BUSINESS.md');
+  chats.append(thread, { role: 'assistant', text: 'Earlier reply.' });
+  chats.append(thread, { role: 'user', text: 'Summarize this file.', attachments: [{ id: 'original' }] });
+  chats.append(thread, { role: 'assistant', text: 'Summary from the original.' });
+  chats.append(thread, { role: 'assistant', text: 'Reply with explicit provenance.', fileSources: ['different-file'] });
+  chats.save('attachments', history);
+  const messages = chats.active(chats.load('attachments'), 'business').messages;
+  assert.equal(messages[0].fileSources, undefined);
+  assert.deepEqual(messages[2].fileSources, ['original']);
+  assert.deepEqual(messages[3].fileSources, ['different-file']);
+});
+
 test('Datei-Chats können nur in ihre eigene Datei übernommen werden', async (t) => {
   const history = chats.load('scoped');
   const thread = chats.create(history, 'business', 'BUSINESS.md');

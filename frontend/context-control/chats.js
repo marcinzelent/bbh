@@ -39,7 +39,20 @@ window.ContextChats = (() => {
       const input = JSON.parse(localStorage.getItem(storageKey(key)));
       if (input && Array.isArray(input.threads) && Array.isArray(input.active) && input.threads.every(thread =>
         typeof thread.id === 'string' && typeof thread.scope === 'string' && typeof thread.updated === 'string'
-        && Array.isArray(thread.messages) && thread.messages.every(message => validRole(message.role) && typeof message.text === 'string'))) return input;
+        && Array.isArray(thread.messages) && thread.messages.every(message => validRole(message.role) && typeof message.text === 'string'))) {
+        for (const thread of input.threads) {
+          const legacySources = new Set();
+          for (const message of thread.messages) {
+            if (Array.isArray(message.attachments)) {
+              for (const file of message.attachments) if (typeof file?.id === 'string') legacySources.add(file.id);
+            }
+            if (message.role === 'assistant' && !Array.isArray(message.fileSources) && legacySources.size) {
+              message.fileSources = [...legacySources];
+            }
+          }
+        }
+        return input;
+      }
     } catch { /* Local storage may be unavailable. */ }
     const store = empty();
     for (const scope of new Set(legacy.map(message => message.scope || ''))) {

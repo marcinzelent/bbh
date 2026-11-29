@@ -84,6 +84,28 @@ def test_sqlite_schema_executes_and_enforces_constraints() -> None:
     conn.close()
 
 
+def test_context_control_extraction_is_local_and_keeps_documents_out_of_the_graph(tmp_path: Path) -> None:
+    graph_path = tmp_path / "kg.json"
+    kg = KnowledgeGraphStore(storage_path=graph_path)
+    client = TestClient(create_app(kg_store=kg), base_url="http://127.0.0.1:8001")
+    endpoint = "/context-control/api/extract"
+    markdown = {"extension": ".md"}
+    upload = b"# Project\n\nThe current internal codename is Raven."
+    headers = {"X-Context-Control": "extract", "Origin": "http://localhost:4173"}
+
+    reply = client.post(endpoint, params=markdown, content=upload, headers=headers)
+    assert reply.status_code == 200
+    assert reply.json() == {"content": upload.decode()}
+    assert reply.headers["Cache-Control"] == "no-store"
+    assert client.post(endpoint, params=markdown, content=upload).status_code == 403
+    assert client.post(endpoint, params=markdown, content=upload, headers={**headers, "Origin": "https://example.com"}).status_code == 403
+    assert client.post(endpoint, params=markdown, content=upload, headers={**headers, "Host": "example.com"}).status_code == 403
+    assert client.post(endpoint, params={"extension": ".docx"}, content=upload, headers=headers).status_code == 422
+    assert not kg.files
+    assert not kg.retrieve("Raven")
+    assert not graph_path.exists()
+
+
 def test_kg_anti_bleed_and_dynamic_sensitivity(tmp_path: Path) -> None:
     """Shared entity 'Acme GmbH' across PUBLIC and SECRET sandboxes must never leak SECRET edges."""
     store = KnowledgeGraphStore(storage_path=tmp_path / "kg.json")
