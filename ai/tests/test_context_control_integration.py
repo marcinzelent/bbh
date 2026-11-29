@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 from pathlib import Path
+from typing import Any
 
 import httpx
 from fastapi.testclient import TestClient
@@ -492,3 +493,118 @@ def test_local_ai_runtime_endpoints_and_origin_security(tmp_path: Path) -> None:
 
     mock_http.close()
     kg.close()
+
+
+def test_runtime_chat_gemini_model_selection_and_guards(tmp_path: Path, monkeypatch: Any) -> None:
+    captured_requests: list[tuple[str, dict[str, Any]]] = []
+
+    def _mock_gemini_chat(request: httpx.Request) -> httpx.Response:
+        import json
+
+        payload = json.loads(request.content.decode("utf-8"))
+        captured_requests.append((str(request.url), payload))
+        return httpx.Response(
+            200,
+            json={
+                "candidates": [
+                    {
+                        "content": {
+                            "role": "model",
+                            "parts": [{"text": "Based on **BUSINESS.md**, the target is three pilot workspaces in December."}],
+                        },
+                        "finishReason": "STOP",
+                    }
+                ]
+            },
+        )
+
+    mock_http = httpx.Client(transport=httpx.MockTransport(_mock_gemini_chat))
+    gemini_client = GeminiRESTClient(api_key="test-key", http_client=mock_http)
+    client, kg = _make_client(tmp_path, gemini_client=gemini_client)
+
+    # 1. Default local chat never invokes Gemini
+    local_resp = client.post(
+        "/context-control/api/runtime/chat",
+        headers=LOCAL_HEADERS,
+        json={
+            "prompt": "What are our goals?",
+            "messages": [{"role": "user", "text": "What are our goals?"}],
+            "context": [
+                {
+                    "docId": "business",
+                    "index": 0,
+                    "name": "BUSINESS.md",
+                    "heading": "Current goals",
+                    "level": "low",
+                    "text": "- Onboard three pilot workspaces in December.",
+                }
+            ],
+        },
+    )
+    assert local_resp.status_code == 200
+    assert local_resp.json()["provider"] == "local"
+    assert len(captured_requests) == 0
+
+    # 2. Opt-in Gemini chat routes through GeminiRESTClient with resolved model and selected context
+    gem_chat = client.post(
+        "/context-control/api/runtime/chat",
+        headers=LOCAL_HEADERS,
+        json={
+            "provider": "gemini",
+            "model": "neon",
+            "prompt": "What are our goals?",
+            "messages": [
+                {"role": "user", "text": "Hi"},
+                {"role": "assistant", "text": "Hello!"},
+                {"role": "user", "text": "What are our goals?"},
+            ],
+            "context": [
+                {
+                    "docId": "business",
+                    "index": 0,
+                    "name": "BUSINESS.md",
+                    "heading": "Current goals",
+                    "level": "low",
+                    "text": "- Onboard three pilot workspaces in December.",
+                }
+            ],
+        },
+    )
+    assert gem_chat.status_code == 200
+    body = gem_chat.json()
+    assert body["provider"] == "gemini"
+    assert body["model"] == "gemini-4-neon"
+    assert "three pilot workspaces" in body["text"]
+    assert len(captured_requests) == 1
+    req_url, req_payload = captured_requests[0]
+    assert "/models/gemini-4-neon:generateContent" in req_url
+    assert req_payload["contents"][1]["role"] == "model"
+    assert "BUSINESS.md" in req_payload["contents"][-1]["parts"][0]["text"]
+
+    # 3. Offline mode blocks external Gemini chat with HTTP 503
+    monkeypatch.setenv("VAULTGRAPH_OFFLINE_MODE", "true")
+    offline_resp = client.post(
+        "/context-control/api/runtime/chat",
+        headers=LOCAL_HEADERS,
+        json={"provider": "gemini", "model": "gemini-4-hydrogen", "prompt": "Hello", "messages": [], "context": []},
+    )
+    assert offline_resp.status_code == 503
+    assert "offline mode" in offline_resp.json()["detail"].lower()
+    monkeypatch.delenv("VAULTGRAPH_OFFLINE_MODE", raising=False)
+
+    mock_http.close()
+    kg.close()
+
+    # 4. Missing GEMINI_API_KEY returns HTTP 503
+    unconfigured_client = GeminiRESTClient(api_key="")
+    unconfigured_client.api_key = ""
+    client2, kg2 = _make_client(tmp_path / "no_key", gemini_client=unconfigured_client)
+    no_key_resp = client2.post(
+        "/context-control/api/runtime/chat",
+        headers=LOCAL_HEADERS,
+        json={"provider": "gemini", "model": "gemini-4-hydrogen", "prompt": "Hello", "messages": [], "context": []},
+    )
+    assert no_key_resp.status_code == 503
+    assert "GEMINI_API_KEY" in no_key_resp.json()["detail"]
+    unconfigured_client.close()
+    kg2.close()

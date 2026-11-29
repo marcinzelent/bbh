@@ -399,13 +399,58 @@
     return visible.length ? `<div class="message-attachments">${visible.map(file => button('download-attachment', e(file.name), 'attachment', 'attachment-chip', `data-folder="${e(file.folder)}" data-id="${e(file.id)}" title="Download attachment"`)).join('')}</div>` : '';
   }
 
+  const defaultGeminiModels = [
+    { id: 'gemini-4-hydrogen', tier: 'Hydrogen', label: 'Gemini 4 Hydrogen (Fast)' },
+    { id: 'gemini-4-neon', tier: 'Neon', label: 'Gemini 4 Neon (Balanced)' },
+    { id: 'gemini-4-carbon', tier: 'Carbon', label: 'Gemini 4 Carbon (Deep Reasoning)' }
+  ];
+
+  function availableGeminiModels() {
+    const remote = Array.isArray(ui.aiStatus?.geminiModels) && ui.aiStatus.geminiModels.length
+      ? ui.aiStatus.geminiModels.filter(item => item && typeof item.id === 'string')
+      : defaultGeminiModels;
+    const list = remote.map(item => ({
+      id: item.id,
+      short: item.tier ? `Gemini 4 ${item.tier}` : item.id,
+      label: item.label || item.id
+    }));
+    const defaultId = typeof ui.aiStatus?.geminiDefaultModel === 'string' ? ui.aiStatus.geminiDefaultModel.trim() : '';
+    if (defaultId && !list.some(item => item.id === defaultId)) {
+      list.unshift({ id: defaultId, short: defaultId, label: `${defaultId} (Default)` });
+    }
+    const current = preferences.chatModel || '';
+    if (current && !list.some(item => item.id === current)) {
+      list.unshift({ id: current, short: current, label: current });
+    }
+    return list;
+  }
+
+  function activeChatModel() {
+    return state.settings.runtime ? (preferences.chatModel || '') : '';
+  }
+
+  function chatModelLabel(modelId = activeChatModel()) {
+    if (!modelId) return state.settings.runtime ? 'Local AI · Kept local' : 'Local search · Kept local';
+    const found = availableGeminiModels().find(item => item.id === modelId);
+    return `${found ? found.short : modelId} · Cloud`;
+  }
+
+  function chatModelOptions() {
+    return [
+      ['', 'Local AI (Kept local)'],
+      ...availableGeminiModels().map(item => [item.id, item.label])
+    ];
+  }
+
   function chatPage(embedded = false, file = null) {
     const scope = chatScope();
     const thread = currentChat();
     const messages = thread?.messages ?? [];
     const finished = thread?.closedAt;
     const chatStarted = Boolean(messages.length);
-    const privacyMode = state.settings.runtime ? 'Local AI · Kept local' : 'Local search · Kept local';
+    const selectedModel = activeChatModel();
+    const privacyMode = chatModelLabel(selectedModel);
+    const modelIcon = selectedModel ? 'sparkles' : 'lock';
     const scopeName = scope ? docById(scope)?.title || 'Unavailable' : 'Full context';
     const currentRequest = ui.busy && ui.busyThread === thread?.id;
     const proposal = file && ui.proposals.get(file.id);
@@ -456,7 +501,7 @@
           <div class="composer-context">
             ${canAttach ? iconButton('chat-upload', 'attachment', 'Attach files', 'add-attachment', ui.busy ? 'disabled' : '') : ''}
             ${contextControl}
-            ${file && can('writeDocuments') ? `<button class="context-chip edit-intent" type="button" data-action="toggle-chat-edit" aria-pressed="${ui.editMode}"${ui.busy ? ' disabled' : ''}>${icon('edit', 13)}<span>Suggest edit</span></button>` : `<button type="button" class="privacy-pill" data-action="settings" title="Model and privacy settings">${icon('lock', 13)}<span>${privacyMode}</span></button>`}
+            ${file && can('writeDocuments') ? `<button class="context-chip edit-intent" type="button" data-action="toggle-chat-edit" aria-pressed="${ui.editMode}"${ui.busy ? ' disabled' : ''}>${icon('edit', 13)}<span>Suggest edit</span></button>` : `<button type="button" class="privacy-pill" data-action="${state.settings.runtime ? 'chat-model' : 'settings'}" title="Choose chat model">${icon(modelIcon, 13)}<span>${e(privacyMode)}</span>${state.settings.runtime ? icon('down', 12) : ''}</button>`}
           </div>
           <div class="composer-submit-group">
             <span class="voice-label" id="voice-label">${ui.voice ? 'Recording' : ui.voicePending ? 'Preparing microphone…' : ''}</span>
@@ -494,7 +539,7 @@
     return `<section class="chat-page inline-chat file-chat" aria-label="File chat">
       <div class="inline-chat-head">
         <h2>Ask about this file</h2>
-        ${threadMenuItems ? contextMenu('File chat actions', threadMenuItems) : `<span class="conversation-scope">${privacyMode}</span>`}
+        ${threadMenuItems ? contextMenu('File chat actions', threadMenuItems) : `<button type="button" class="privacy-pill" data-action="${state.settings.runtime ? 'chat-model' : 'settings'}" title="Choose chat model">${icon(modelIcon, 13)}<span>${e(privacyMode)}</span>${state.settings.runtime ? icon('down', 12) : ''}</button>`}
       </div>
       <div class="chat-frame">${composer}${evidence}${flow}</div>
     </section>`;
@@ -1519,11 +1564,30 @@
     </form>`, `${button('close', 'Cancel')}<button class="button primary" form="simulate-form" type="submit">Run live test</button>`);
   }
 
+  function chatModelModal() {
+    if (ui.busy) return;
+    const selected = preferences.chatModel || '';
+    const geminiReady = ui.aiStatus?.geminiConfigured !== false;
+    const offline = ui.aiStatus?.offlineMode === true;
+    const statusNote = offline
+      ? 'Offline mode (VAULTGRAPH_OFFLINE_MODE) is enabled on the local backend. Gemini requests are blocked until offline mode is disabled.'
+      : !geminiReady
+        ? 'GEMINI_API_KEY is not configured on the local backend yet. Add it to .env and restart the backend to chat with Gemini.'
+        : 'Local AI keeps all context on this device. Selecting Gemini sends your prompt and selected context excerpts to Google Gemini via your local Vaultr backend.';
+    modal('chat-model', 'Chat model', 'Choose the model used for Vaultr chat replies.', `<form class="form" id="chat-model-form">
+      <label>Model<select name="chatModel">${options(chatModelOptions(), selected)}</select></label>
+      <p class="notice">${icon(selected ? 'sparkles' : 'lock', 15)} ${e(statusNote)}</p>
+      <p class="form-error" role="alert" hidden></p>
+    </form>`, `${button('close', 'Cancel')}${button('settings', 'All settings', 'settings', 'button secondary')}<span class="spacer"></span><button class="button primary" form="chat-model-form" type="submit">Apply model</button>`);
+  }
+
   function settingsModal() {
     const defaults = workspace.defaultEndpoints?.() || { backend: 'http://127.0.0.1:8001/context-control/api/v1', runtime: 'http://127.0.0.1:8001/context-control/api/runtime' };
+    const selectedModel = preferences.chatModel || '';
     modal('settings', 'Settings', 'Local services & privacy configuration', `<form class="form" id="settings-form">
       <label>Local workspace API<input name="backend" type="url" value="${e(preferences.backend)}" placeholder="${e(defaults.backend)}"><small>Connect VaultGraph Knowledge Graph, MCP activity, and Guardian approvals. Leave blank for standalone browser storage.</small></label>
       <label>Local AI endpoint<input name="runtime" type="url" value="${e(preferences.runtime)}" placeholder="${e(defaults.runtime)}"><small>Loopback model endpoint for local answers, Markdown edits, and transcription.</small></label>
+      <label>Chat model<select name="chatModel">${options(chatModelOptions(), selectedModel)}</select><small>Local AI keeps chats on this device. Gemini uses your backend GEMINI_API_KEY and sends selected excerpts to Google Gemini.</small></label>
       ${gateway ? '' : `<label>MCP endpoint<input name="mcp" type="url" value="${e(demo.settings.mcp)}" placeholder="http://127.0.0.1:8001/mcp"><small>Displayed on Connections so you can configure MCP clients.</small></label>`}
       <p class="form-error" role="alert" hidden></p>
     </form>`, `${button('close', 'Cancel')}${button('fill-local-vaultgraph', 'Use local VaultGraph', 'plug', 'button secondary')}<span class="spacer"></span><button class="button primary" form="settings-form" type="submit">Save settings</button>`);
@@ -1633,6 +1697,7 @@
     },
     'fresh-home': () => actions['new-chat'](),
     'chat-context': chooseChatContext,
+    'chat-model': chatModelModal,
     'chat-upload': () => uploadFiles(true),
     'folder-upload': () => uploadFiles(false),
     'retry-folder': () => loadFolder(ui.folderId),
@@ -2124,6 +2189,17 @@
         }
       }
     },
+    'chat-model-form': (form) => {
+      if (ui.busy) { formError(form, 'Wait for the current reply.'); return; }
+      const chatModel = (new FormData(form).get('chatModel') || '').trim();
+      preferences = chatModel
+        ? { backend: preferences.backend, runtime: preferences.runtime, chatModel }
+        : { backend: preferences.backend, runtime: preferences.runtime };
+      workspace.savePreferences(preferences);
+      dialog.close();
+      render();
+      toast(chatModel ? `Chat model set to ${chatModelLabel(chatModel).replace(/ · Cloud$/, '')}.` : 'Chat model set to Local AI.');
+    },
     'settings-form': async (form) => {
       if (ui.writing || ui.busy) { formError(form, 'Another action is still running.'); return; }
       const values = new FormData(form);
@@ -2133,6 +2209,7 @@
       try {
         const backend = workspace.endpoint(values.get('backend'));
         const runtime = workspace.endpoint(values.get('runtime'));
+        const chatModel = (values.get('chatModel') || '').trim();
         const mcp = values.has('mcp') ? values.get('mcp').trim() : demo.settings.mcp;
         if (mcp) {
           const address = new URL(mcp);
@@ -2145,9 +2222,10 @@
           ? await Promise.all([client.snapshot(), client.status?.().catch(() => null)])
           : [null, null];
         if (!form.isConnected || !dialog.open) return;
-        workspace.savePreferences({ backend, runtime });
+        const nextPreferences = chatModel ? { backend, runtime, chatModel } : { backend, runtime };
+        workspace.savePreferences(nextPreferences);
         const changedWorkspace = backend !== preferences.backend;
-        preferences = { backend, runtime };
+        preferences = nextPreferences;
         snapshotRequest += 1;
         ui.resourceRequest += 1;
         ui.reading = false;
@@ -2266,6 +2344,7 @@
       const client = gateway;
       const account = state.account;
       const runtime = state.settings.runtime;
+      const chatModel = runtime ? (preferences.chatModel || '') : '';
       const thread = currentChat() || chats.create(history, scope, selected?.name ?? 'Full context');
       if (thread.closedAt) return;
       const firstAtHome = ui.page === 'home' && !thread.messages.length;
@@ -2329,12 +2408,14 @@
         ])];
         const excerpts = uploadedContext.map(({ originalId, ...section }) => section);
         evidence = startEvidence(thread, [...excerpts, ...context]);
-        ui.busyLabel = 'Generating response…';
+        ui.busyLabel = chatModel ? 'Asking Gemini…' : 'Generating response…';
         repaintChat(true);
         const unread = attached.length - usedAttachments.size;
         const note = unread ? `${plural(unread, 'attachment has', 'attachments have')} no context available for this chat.` : '';
         const canAnswer = draft || uploadedContext.length;
-        const reply = canAnswer ? await api.chat(runtime, previousMessages, [...excerpts, ...context]) : '';
+        const reply = canAnswer
+          ? await api.chat(runtime, previousMessages, [...excerpts, ...context], chatModel ? { provider: 'gemini', model: chatModel } : undefined)
+          : '';
         const text = [reply, note].filter(Boolean).join('\n\n');
         if (sessionActive()) chats.append(thread, { role: 'assistant', text, demo: !runtime || !canAnswer, sources, fileSources, scope });
       } catch (error) {
@@ -2344,7 +2425,7 @@
           if (currentChat() === thread) {
             ui.chatDraft = draft;
             ui.chatAttachments = attached;
-            ui.chatError = `The local service could not complete the request. ${error.message}`;
+            ui.chatError = `${chatModel ? 'Gemini could not complete the request.' : 'The local service could not complete the request.'} ${error.message}`;
           }
         }
         if (client && error.status === 401) await refreshWorkspace(false);
@@ -2682,7 +2763,9 @@
         candidate.status?.().catch(() => null)
       ]);
       if (gateway || ui.writing) return;
-      preferences = { backend: defaults.backend, runtime: defaults.runtime };
+      preferences = preferences.chatModel
+        ? { backend: defaults.backend, runtime: defaults.runtime, chatModel: preferences.chatModel }
+        : { backend: defaults.backend, runtime: defaults.runtime };
       gateway = candidate;
       installSnapshot(snapshot, aiStatus);
       if (ui.fileId) loadFile(ui.fileId);

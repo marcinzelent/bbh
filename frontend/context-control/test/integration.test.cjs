@@ -191,3 +191,49 @@ test('ContextFileLibrary exposes MCP + Local AI access option while keeping CSP 
   assert.match(rendered, /<option value="off">Blocked<\/option>/);
   assert.equal(lib.folderName('business'), 'Business');
 });
+
+test('ContextWorkspace persists Gemini chatModel preference and ContextServices.chat forwards provider/model', async () => {
+  savePreferences({
+    backend: 'http://127.0.0.1:8001/context-control/api/v1',
+    runtime: 'http://127.0.0.1:8001/context-control/api/runtime',
+    chatModel: 'gemini-4-neon'
+  });
+  assert.deepEqual(savedPreferences(), {
+    backend: 'http://127.0.0.1:8001/context-control/api/v1',
+    runtime: 'http://127.0.0.1:8001/context-control/api/runtime',
+    chatModel: 'gemini-4-neon'
+  });
+
+  const sent = [];
+  const originalFetch = globalThis.fetch;
+  globalThis.fetch = async (url, options) => {
+    sent.push({ url, body: JSON.parse(options.body) });
+    if (sent.length === 1) {
+      return json({ text: 'Gemini reply from Vaultr context.', provider: 'gemini', model: 'gemini-4-neon' });
+    }
+    return json({ detail: 'GEMINI_API_KEY is not configured.' }, 503);
+  };
+  try {
+    const reply = await window.ContextServices.chat(
+      'http://127.0.0.1:8001/context-control/api/runtime',
+      [{ role: 'user', text: 'What are our goals?' }],
+      [{ docId: 'business', index: 0, name: 'BUSINESS.md', heading: 'Goals', level: 'low', text: 'Ship pilot.' }],
+      { provider: 'gemini', model: 'gemini-4-neon' }
+    );
+    assert.equal(reply, 'Gemini reply from Vaultr context.');
+    assert.equal(sent[0].body.provider, 'gemini');
+    assert.equal(sent[0].body.model, 'gemini-4-neon');
+
+    await assert.rejects(
+      () => window.ContextServices.chat(
+        'http://127.0.0.1:8001/context-control/api/runtime',
+        [{ role: 'user', text: 'Hi' }],
+        [],
+        { provider: 'gemini', model: 'gemini-4-neon' }
+      ),
+      /GEMINI_API_KEY is not configured\./
+    );
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+});
