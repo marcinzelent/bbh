@@ -11,6 +11,7 @@ import threading
 import time
 import uuid
 from collections import deque
+from collections.abc import Callable
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import asdict, dataclass
 from datetime import datetime, timedelta, timezone
@@ -20,9 +21,18 @@ import httpx
 
 from ai.analytics.clickhouse_store import ClickHouseObservabilityStore
 from ai.guardian.anonymizer import SessionPseudonymizer
-from ai.guardian.client import DecisionType, GuardianClient, GuardianInput, GuardianResult
+from ai.guardian.client import (
+    DecisionType,
+    GuardianClient,
+    GuardianInput,
+    GuardianResult,
+    find_sensitive_spans,
+    scrub_sensitive_spans,
+)
 from ai.kg.store import CandidateFact, KnowledgeGraphStore, UserRecord, _norm_scope_id
 from ai.storage.sqlite_store import SQLiteVaultBackend
+
+SharingThresholdType = Literal["low", "medium", "high"]
 
 
 @dataclass(slots=True)
@@ -112,6 +122,8 @@ class OrchestratorPipeline:
         self.pending_approvals: dict[str, PendingApproval] = {}
         # Single-use, time-bounded grants keyed by approval_id
         self._approved_grants: dict[str, ApprovalGrant] = {}
+        self.sharing_threshold: SharingThresholdType = "medium"
+        self.agent_access_check: Callable[[str], tuple[bool, str | None]] | None = None
         self._http = httpx.Client(timeout=2.0)
 
         if self.sqlite_backend is not None:
@@ -216,6 +228,24 @@ class OrchestratorPipeline:
             else f"{effective_user_id or agent_client}:{workspace_id or 'global'}"
         )
 
+        # Pre-retrieval MCP client access check (e.g., paused connector in Context Control)
+        if self.agent_access_check is not None:
+            agent_allowed, agent_reason = self.agent_access_check(agent_client)
+            if not agent_allowed:
+                return self._record_empty_or_denied_audit(
+                    request_id=request_id,
+                    timestamp=timestamp,
+                    agent_client=agent_client,
+                    user_id=effective_user_id,
+                    session_id=effective_session_id,
+                    query=query,
+                    stated_reason=stated_reason,
+                    workspace_id=workspace_id,
+                    customer_id=clean_customer,
+                    case_id=clean_case,
+                    access_denied_reason=agent_reason or f"MCP client '{agent_client}' is paused.",
+                )
+
         # Pre-retrieval user sandbox / customer authorization check
         if user is not None:
             if workspace_id is not None and not user.can_access_workspace(workspace_id):
@@ -296,6 +326,37 @@ class OrchestratorPipeline:
                     known_companies=known_companies,
                 )
             )
+            if self.sharing_threshold == "low" and cand.sensitivity != "PUBLIC" and res.decision in {"ALLOW", "REDACT"}:
+                res = GuardianResult(
+                    decision="ASK_USER",
+                    safe_fact=None,
+                    reason=(
+                        f"Automatic sharing policy is set to Low; {cand.sensitivity} section requires manual approval."
+                    ),
+                    latency_ms=res.latency_ms,
+                    model_used=res.model_used,
+                )
+            elif (
+                self.sharing_threshold == "high"
+                and cand.sensitivity in {"INTERNAL", "CONFIDENTIAL"}
+                and res.decision == "ASK_USER"
+                and not find_sensitive_spans(
+                    cand.fact_text,
+                    labels_filter={"API_KEY", "CONN_URI", "PASSWORD", "SSN_TAX"},
+                )
+            ):
+                scrubbed, matched = scrub_sensitive_spans(cand.fact_text)
+                res = GuardianResult(
+                    decision="REDACT" if matched else "ALLOW",
+                    safe_fact=scrubbed if matched else cand.fact_text,
+                    reason=(
+                        f"Shared under High automatic sharing policy with {', '.join(matched)} redacted."
+                        if matched
+                        else "Shared automatically under High sharing policy."
+                    ),
+                    latency_ms=res.latency_ms,
+                    model_used=res.model_used,
+                )
             return idx, res
 
         # 2. Evaluate non-preapproved candidate facts in parallel

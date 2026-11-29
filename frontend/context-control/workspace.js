@@ -48,6 +48,35 @@ window.ContextWorkspace = (() => {
   const publicSuggestion = value => project(value, ['id', 'docId', 'title', 'instruction', 'version']);
   const auditSummary = value => project(value, ['id', 'agentId', 'agent', 'actor', 'prompt', 'date', 'status', 'threshold', 'sharedCount', 'withheldCount', 'version']);
 
+  function hasSavedPreferences() {
+    try {
+      const stored = JSON.parse(localStorage.getItem(preferenceKey));
+      return strings(stored, ['backend', 'runtime']);
+    } catch {
+      return false;
+    }
+  }
+
+  function defaultEndpoints(loc = globalThis.location) {
+    let origin = 'http://127.0.0.1:8001';
+    try {
+      if (
+        loc &&
+        ['http:', 'https:'].includes(loc.protocol) &&
+        ['localhost', '127.0.0.1', '[::1]'].includes(loc.hostname) &&
+        typeof loc.pathname === 'string' &&
+        loc.pathname.startsWith('/context-control')
+      ) {
+        origin = loc.origin;
+      }
+    } catch { /* Default to 127.0.0.1:8001 when location is synthetic. */ }
+    return {
+      origin,
+      backend: `${origin}/context-control/api/v1`,
+      runtime: `${origin}/context-control/api/runtime`
+    };
+  }
+
   function savedPreferences(fallback = {}) {
     try {
       const stored = JSON.parse(localStorage.getItem(preferenceKey));
@@ -125,8 +154,12 @@ window.ContextWorkspace = (() => {
       };
     }
 
+    const baseOrigin = new URL(origin).origin;
+
     return {
+      baseOrigin,
       snapshot,
+      status: () => request('/status'),
       async document(id) {
         const value = await request(`/documents/${segment(id)}`);
         requireValue(documentMeta(value) && value.id === id && typeof value.content === 'string', 'Context file');
@@ -178,9 +211,18 @@ window.ContextWorkspace = (() => {
       }),
       setPolicy: (threshold, revision) => request('/policy', { method: 'PUT', revision, body: { threshold }, response: 'empty' }),
       setAgent: (id, revision, enabled) => request(`/agents/${segment(id)}`, { method: 'PATCH', revision, body: { enabled }, response: 'empty' }),
-      checkSources: () => request('/sync', { method: 'POST', body: {}, response: 'empty' })
+      checkSources: () => request('/sync', { method: 'POST', body: {}, response: 'empty' }),
+      syncLibraryFile: (id, payload) => request(`/library-files/${segment(id)}`, { method: 'PUT', body: payload }),
+      removeLibraryFile: (id) => request(`/library-files/${segment(id)}`, { method: 'DELETE' }),
+      async testRequest(payload) {
+        const value = await request('/test-request', { method: 'POST', body: payload });
+        requireValue(record(value) && (value.activity === null || (activityMeta(value.activity)
+          && list(value.activity.shared, excerpt) && list(value.activity.pending, excerpt)
+          && (value.activity.withheldFiles === undefined || list(value.activity.withheldFiles, withheldMeta)))), 'MCP test request');
+        return value;
+      }
     };
   }
 
-  return { create, endpoint, savedPreferences, savePreferences };
+  return { create, endpoint, savedPreferences, savePreferences, hasSavedPreferences, defaultEndpoints };
 })();

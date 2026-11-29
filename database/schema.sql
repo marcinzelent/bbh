@@ -153,3 +153,9 @@ CREATE TABLE IF NOT EXISTS users (
     created_at              TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ', 'now')),
     updated_at              TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ', 'now'))
 );
+
+CREATE TABLE IF NOT EXISTS cc_state (
+    namespace               TEXT PRIMARY KEY,
+    payload_json            TEXT NOT NULL,
+    updated_at              TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ', 'now'))
+);

@@ -590,3 +590,28 @@ class SQLiteVaultBackend:
                 }
                 for r in rows
             }
+
+    # ------------------------------------------------------------------
+    # Encrypted Context Control Workspace State
+    # ------------------------------------------------------------------
+    def load_cc_state(self, namespace: str = "default") -> dict[str, Any] | None:
+        with self._lock:
+            row = self._conn.execute(
+                "SELECT payload_json FROM cc_state WHERE namespace = ?",
+                (namespace,),
+            ).fetchone()
+            if row is None:
+                return None
+            raw = self._dec_str(str(row["payload_json"]))
+            parsed = json.loads(raw)
+            return parsed if isinstance(parsed, dict) else None
+
+    def save_cc_state(self, payload: dict[str, Any], namespace: str = "default") -> None:
+        now = _utc_now_iso()
+        serialized = json.dumps(payload, ensure_ascii=False)
+        with self._lock, self._conn:
+            self._conn.execute(
+                "INSERT INTO cc_state (namespace, payload_json, updated_at) VALUES (?, ?, ?) "
+                "ON CONFLICT(namespace) DO UPDATE SET payload_json = excluded.payload_json, updated_at = excluded.updated_at",
+                (namespace, self._enc_str(serialized), now),
+            )

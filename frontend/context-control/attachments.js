@@ -12,6 +12,11 @@ window.ContextAttachments = (() => {
   const localHosts = ['127.0.0.1', 'localhost', '[::1]'];
   const isText = (file) => textExtension.test(file.name) || /^text\/(plain|markdown|csv|tab-separated-values)(;|$)/i.test(file.type);
   let connection;
+  let syncHooks = { gateway: () => null, folderName: () => '' };
+
+  function configure(hooks = {}) {
+    syncHooks = { ...syncHooks, ...hooks };
+  }
 
   function database() {
     if (connection) return connection;
@@ -38,7 +43,7 @@ window.ContextAttachments = (() => {
   }
 
   function defaults(entry) {
-    return { sensitivity: 'internal', access: 'local', status: 'queued', type: entry.blob.type, ...entry };
+    return { sensitivity: 'internal', access: 'mcp', status: 'queued', type: entry.blob.type, ...entry };
   }
 
   function metadata(entry) {
@@ -128,21 +133,64 @@ window.ContextAttachments = (() => {
     return name;
   }
 
-  function change(workspace, ids, action, value) {
-    return write('files', (items, commit) => {
+  async function syncEntryToBackend(entry, { includeContent = false } = {}) {
+    const client = syncHooks.gateway?.();
+    if (!client?.syncLibraryFile || !entry?.id) return;
+    try {
+      if (entry.trashed || entry.access === 'off') {
+        await client.removeLibraryFile(entry.id);
+        return;
+      }
+      const folderLabel = syncHooks.folderName?.(entry.folder) || '';
+      const payload = {
+        name: entry.name,
+        folder: entry.folder || '',
+        folderName: folderLabel,
+        sensitivity: entry.sensitivity || 'internal',
+        access: entry.access || 'mcp',
+        trashed: Boolean(entry.trashed),
+        ...(includeContent && typeof entry.content === 'string' && entry.content ? { content: entry.content } : {})
+      };
+      const res = await client.syncLibraryFile(entry.id, payload);
+      if (!includeContent && res?.status === 'stored_metadata' && typeof entry.content === 'string' && entry.content) {
+        await client.syncLibraryFile(entry.id, { ...payload, content: entry.content });
+      }
+    } catch {
+      // Local IndexedDB remains authoritative when the VaultGraph service is offline.
+    }
+  }
+
+  async function syncWorkspace(workspace) {
+    if (!workspace) return;
+    const client = syncHooks.gateway?.();
+    if (!client?.syncLibraryFile) return;
+    try {
+      const rows = (await read('files', items => items.index('workspace').getAll(workspace))).map(defaults);
+      for (const row of rows) {
+        if (!row.trashed && row.access !== 'off' && row.content) {
+          await syncEntryToBackend(row, { includeContent: true });
+        }
+      }
+    } catch {
+      // Ignore background sync failures when IndexedDB is unavailable.
+    }
+  }
+
+  async function change(workspace, ids, action, value) {
+    const updated = await write('files', (items, commit) => {
       const request = items.index('workspace').getAll(workspace);
       request.onsuccess = () => commit(() => {
         const selected = new Set(ids);
         const rows = request.result;
         const changes = rows.filter(row => selected.has(row.id) && Boolean(row.trashed) === (action === 'restore'));
         if (changes.length !== selected.size) throw new Error('A selected file has changed. Refresh the library and try again.');
-        const updated = [];
+        const changedRows = [];
         for (const row of changes) {
           const current = defaults(row);
           const next = { ...current };
           switch (action) {
             case 'copy': {
-              const names = new Set([...rows, ...updated].filter(other => !other.trashed && other.folder === value).map(other => other.name));
+              const names = new Set([...rows, ...changedRows].filter(other => !other.trashed && other.folder === value).map(other => other.name));
               next.id = window.ContextServices.id();
               next.name = copyName(current, names);
               next.folder = value;
@@ -159,11 +207,14 @@ window.ContextAttachments = (() => {
           }
           if (next.id === current.id && next.folder !== current.folder) items.delete([workspace, current.folder, current.id]);
           items.put(next);
-          updated.push(next);
+          changedRows.push(next);
         }
-        return updated.map(metadata);
+        return changedRows;
       });
     });
+    const sendContent = ['copy', 'restore', 'access'].includes(action);
+    void Promise.all(updated.map(entry => syncEntryToBackend(entry, { includeContent: sendContent })));
+    return updated.map(metadata);
   }
 
   async function extract(entry) {
@@ -175,8 +226,11 @@ window.ContextAttachments = (() => {
     }
     const extension = parsedExtension.exec(entry.name)?.[0].toLowerCase();
     if (!extension) return '';
-    if (!localHosts.includes(location.hostname)) throw new Error('Open the library on localhost with the local parser running to index this format.');
-    const base = location.pathname.startsWith('/context-control/') ? location.origin : 'http://127.0.0.1:8001';
+    const client = syncHooks.gateway?.();
+    if (!client?.baseOrigin && !localHosts.includes(location.hostname)) {
+      throw new Error('Open the library on localhost with the local parser running to index this format.');
+    }
+    const base = client?.baseOrigin || (location.pathname.startsWith('/context-control/') ? location.origin : 'http://127.0.0.1:8001');
     let response;
     try {
       response = await fetch(`${base}/context-control/api/extract?extension=${extension}`, {
@@ -207,13 +261,19 @@ window.ContextAttachments = (() => {
       } catch (error) {
         result = { status: 'failed', error: error.message };
       }
-      await write('files', (items, commit) => {
+      const saved = await write('files', (items, commit) => {
         const request = items.index('source').get([workspace, id]);
         request.onsuccess = () => commit(() => {
           const current = request.result;
-          if (current && defaults(current).status === entry.status) items.put({ ...current, ...result });
+          if (current && defaults(current).status === entry.status) {
+            const merged = defaults({ ...current, ...result });
+            items.put(merged);
+            return merged;
+          }
+          return null;
         });
       });
+      if (saved && saved.content) await syncEntryToBackend(saved, { includeContent: true });
     })().finally(() => processing.delete(key));
     processing.set(key, job);
     return job;
@@ -224,7 +284,7 @@ window.ContextAttachments = (() => {
     return { id: entry.id, title, name: `${title}.md`, content: entry.content, terms: [], level: contextLevels[entry.sensitivity] };
   }
 
-  const available = entry => !entry.trashed && entry.access === 'local';
+  const available = entry => !entry.trashed && (entry.access === 'local' || entry.access === 'mcp');
   async function retrieval(workspace) {
     return (await read('files', items => items.index('workspace').getAll(workspace))).map(defaults)
       .filter(available);
@@ -250,5 +310,5 @@ window.ContextAttachments = (() => {
     }).map((section, index) => ({ ...section, index, originalId: entry.id }));
   }
 
-  return { inbox, levels, batchLimit, store, list, file, folders, createFolder, change, process, contextDocument, retrieval, excerpts };
+  return { inbox, levels, batchLimit, configure, syncWorkspace, store, list, file, folders, createFolder, change, process, contextDocument, retrieval, excerpts };
 })();

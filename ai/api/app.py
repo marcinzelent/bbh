@@ -231,7 +231,7 @@ def create_app(
         CORSMiddleware,
         allow_origin_regex=LOCAL_ORIGIN,
         allow_credentials=True,
-        allow_methods=["GET", "POST", "PATCH", "DELETE"],
+        allow_methods=["GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"],
         allow_headers=["*"],
     )
 
@@ -242,7 +242,9 @@ def create_app(
     app.state.admin_token = effective_admin_token
     app.state.admin_token_auto_generated = token_auto_generated
     app.state.require_user_auth = effective_require_user_auth
+    app.state.gemini_client = gemini_client
     recent_approved_hints: dict[str, list[dict[str, str]]] = {}
+    app.state.recent_approved_hints = recent_approved_hints
 
     register_context_control(app)
 

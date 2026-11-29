@@ -244,6 +244,7 @@ window.ContextFileLibrary = function ({
         ${icon('shield', 16)}
         <span class="vault-access-prefix">AI access <span aria-hidden="true">·</span></span>
         <select id="vault-access" aria-label="AI access"${writable() && !file.trashed ? '' : ' disabled'}>
+          <option value="mcp"${file.access === 'mcp' ? ' selected' : ''}>MCP + Local AI</option>
           <option value="local"${file.access === 'local' ? ' selected' : ''}>Local only</option>
           <option value="off"${file.access === 'off' ? ' selected' : ''}>Blocked</option>
         </select>
@@ -491,6 +492,6 @@ window.ContextFileLibrary = function ({
 
   return {
     sync, selectFolder, explorer, extracted, hydrate, actions, submit, search, change, importFiles,
-    refresh: () => refresh(model), contextLink: localContextLink
+    refresh: () => refresh(model), contextLink: localContextLink, folderName: locationName
   };
 };
