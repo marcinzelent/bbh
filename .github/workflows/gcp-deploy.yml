@@ -152,10 +152,19 @@ jobs:
           GCP_PROJECT_ID: ${{ vars.GCP_PROJECT_ID }}
           GCP_REGION: ${{ vars.GCP_REGION }}
           CLOUD_RUN_SERVICE: ${{ vars.CLOUD_RUN_SERVICE }}
+          GCS_UPLOAD_BUCKET: ${{ vars.GCS_UPLOAD_BUCKET }}
           IMAGE_URI: ${{ vars.GCP_REGION }}-docker.pkg.dev/${{ vars.GCP_PROJECT_ID }}/${{ vars.ARTIFACT_REPO }}/${{ vars.CLOUD_RUN_SERVICE }}:${{ github.sha }}
           GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
         run: |
-          ENV_VARS="VAULTGRAPH_PUBLIC_MODE=true,VAULTGRAPH_ENABLE_WORKBENCH=true,VAULTGRAPH_SEED_MOCK=true,GUARDIAN_BASE_URL=http://127.0.0.1:8081/v1,GUARDIAN_FALLBACK_MODE=deny,GUARDIAN_TIMEOUT_SECONDS=30,LLAMA_THREADS=4"
+          UPLOAD_BUCKET="$(echo "${GCS_UPLOAD_BUCKET:-${GCP_PROJECT_ID}-${CLOUD_RUN_SERVICE}-uploads}" | tr '[:upper:]' '[:lower:]')"
+          if ! gcloud storage buckets describe "gs://${UPLOAD_BUCKET}" --project="${GCP_PROJECT_ID}" >/dev/null 2>&1; then
+            gcloud storage buckets create "gs://${UPLOAD_BUCKET}" \
+              --project="${GCP_PROJECT_ID}" \
+              --location="${GCP_REGION}" \
+              --uniform-bucket-level-access \
+              --quiet
+          fi
+          ENV_VARS="VAULTGRAPH_PUBLIC_MODE=true,VAULTGRAPH_CLOUD_UPLOADS=true,VAULTGRAPH_GCS_BUCKET=${UPLOAD_BUCKET},VAULTGRAPH_ENABLE_WORKBENCH=true,VAULTGRAPH_SEED_MOCK=true,GUARDIAN_BASE_URL=http://127.0.0.1:8081/v1,GUARDIAN_FALLBACK_MODE=deny,GUARDIAN_TIMEOUT_SECONDS=30,LLAMA_THREADS=4"
           if [ -n "${GEMINI_API_KEY}" ]; then
             ENV_VARS="${ENV_VARS},GEMINI_API_KEY=${GEMINI_API_KEY}"
           fi
@@ -164,6 +173,7 @@ jobs:
             --region="${GCP_REGION}" \
             --project="${GCP_PROJECT_ID}" \
             --platform=managed \
+            --execution-environment=gen2 \
             --port=8080 \
             --memory=4Gi \
             --cpu=4 \
@@ -172,14 +182,18 @@ jobs:
             --min-instances=0 \
             --max-instances=1 \
             --allow-unauthenticated \
+            --add-volume="name=vault-uploads,type=cloud-storage,bucket=${UPLOAD_BUCKET}" \
+            --add-volume-mount="volume=vault-uploads,mount-path=/srv/vaultgraph/data/vault" \
             --set-env-vars="${ENV_VARS}" \
             --quiet \
             --format='value(status.url)')"
           echo "url=${URL}" >> "${GITHUB_OUTPUT}"
+          echo "bucket=${UPLOAD_BUCKET}" >> "${GITHUB_OUTPUT}"
 
       - name: Verify live Cloud Run endpoints (UI, Workbench, Guardian SLM, MCP)
         env:
           SERVICE_URL: ${{ steps.deploy.outputs.url }}
+          UPLOAD_BUCKET: ${{ steps.deploy.outputs.bucket }}
           DEPLOY_REGION: ${{ vars.GCP_REGION }}
           COMMIT_SHA: ${{ github.sha }}
         run: |
@@ -229,6 +243,7 @@ jobs:
             echo "- **Dev Workbench:** ${SERVICE_URL}/workbench"
             echo "- **MCP Endpoint (Claude / ChatGPT):** \`${SERVICE_URL}/mcp\`"
             echo "- **Health Check:** ${SERVICE_URL}/health"
+            echo "- **Cloud Storage Bucket:** \`gs://${UPLOAD_BUCKET}\` (mounted at \`/srv/vaultgraph/data/vault\`)"
             echo "- **Region:** \`${DEPLOY_REGION}\`"
             echo "- **Commit:** \`${COMMIT_SHA}\`"
           } >> "${GITHUB_STEP_SUMMARY}"

@@ -12,10 +12,14 @@ window.ContextAttachments = (() => {
   const localHosts = ['127.0.0.1', 'localhost', '[::1]'];
   const isText = (file) => textExtension.test(file.name) || /^text\/(plain|markdown|csv|tab-separated-values)(;|$)/i.test(file.type);
   let connection;
-  let syncHooks = { gateway: () => null, folderName: () => '' };
+  let syncHooks = { gateway: () => null, folderName: () => '', cloudStorage: () => false };
 
   function configure(hooks = {}) {
     syncHooks = { ...syncHooks, ...hooks };
+  }
+
+  function isCloudStorage() {
+    return Boolean(syncHooks.cloudStorage?.() && syncHooks.gateway?.()?.uploadLibraryBlob);
   }
 
   function database() {
@@ -87,6 +91,17 @@ window.ContextAttachments = (() => {
       readable: isText(file), added: Date.now(), blob: file.slice(0, file.size, file.type)
     }));
     await write('files', items => { for (const entry of entries) items.add(entry); });
+    if (isCloudStorage()) {
+      const client = syncHooks.gateway();
+      const folderLabel = syncHooks.folderName?.(folder) || '';
+      await Promise.all(entries.map(entry => client.uploadLibraryBlob(entry.id, entry.blob, {
+        name: entry.name,
+        folder: entry.folder || '',
+        folderName: folderLabel,
+        sensitivity: entry.sensitivity,
+        access: entry.access
+      })));
+    }
     return entries.map(metadata);
   }
 
@@ -94,13 +109,70 @@ window.ContextAttachments = (() => {
     const rows = await read('files', items => folder === undefined
       ? items.index('workspace').getAll(workspace)
       : items.index('folder').getAll([workspace, folder]));
-    return rows.filter(row => folder === undefined || !row.trashed)
-      .sort((a, b) => b.added - a.added || a.name.localeCompare(b.name)).map(metadata);
+    const localItems = rows.filter(row => folder === undefined || !row.trashed).map(metadata);
+    if (isCloudStorage() && syncHooks.gateway()?.listLibraryFiles) {
+      try {
+        const cloudRows = await syncHooks.gateway().listLibraryFiles();
+        if (Array.isArray(cloudRows)) {
+          const seen = new Set(localItems.map(item => item.id));
+          for (const item of cloudRows) {
+            if (!item || seen.has(item.id)) continue;
+            if (folder !== undefined && (item.trashed || (item.folder || '') !== folder)) continue;
+            localItems.push({
+              workspace,
+              folder: item.folder || '',
+              id: item.id,
+              name: item.name,
+              size: item.size || 0,
+              type: item.type || 'application/octet-stream',
+              readable: isText({ name: item.name, type: item.type || '' }),
+              added: item.added || 0,
+              sensitivity: item.sensitivity || 'internal',
+              access: item.access || 'mcp',
+              status: item.status || 'stored',
+              trashed: Boolean(item.trashed),
+              hasContext: Boolean(item.hasContext),
+              storedInCloud: true
+            });
+          }
+        }
+      } catch {
+        // Keep local IndexedDB list when cloud listing is temporarily unreachable.
+      }
+    }
+    return localItems.sort((a, b) => b.added - a.added || a.name.localeCompare(b.name));
   }
 
   async function file(workspace, { id }) {
     const row = await read('files', items => items.index('source').get([workspace, id]));
-    return row && defaults(row);
+    if (row) return defaults(row);
+    if (isCloudStorage() && syncHooks.gateway()?.fetchLibraryBlob && syncHooks.gateway()?.listLibraryFiles) {
+      try {
+        const client = syncHooks.gateway();
+        const [cloudRows, blob] = await Promise.all([client.listLibraryFiles(), client.fetchLibraryBlob(id)]);
+        const meta = Array.isArray(cloudRows) ? cloudRows.find(item => item.id === id) : null;
+        if (!meta || !blob) return null;
+        return defaults({
+          workspace,
+          folder: meta.folder || '',
+          id: meta.id,
+          name: meta.name,
+          size: meta.size || blob.size,
+          type: meta.type || blob.type || 'application/octet-stream',
+          readable: isText({ name: meta.name, type: meta.type || blob.type || '' }),
+          added: meta.added || Date.now(),
+          sensitivity: meta.sensitivity || 'internal',
+          access: meta.access || 'mcp',
+          status: meta.status || 'stored',
+          trashed: Boolean(meta.trashed),
+          blob,
+          storedInCloud: true
+        });
+      } catch {
+        return null;
+      }
+    }
+    return null;
   }
 
   const folders = workspace => read('folders', items => items.index('workspace').getAll(workspace));

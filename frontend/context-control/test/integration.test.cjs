@@ -277,3 +277,41 @@ test('ContextWorkspace persists optional Tavily webSearch preference and Context
     globalThis.fetch = originalFetch;
   }
 });
+
+test('ContextWorkspace supports cloud library file upload, listing, and blob download', async () => {
+  const calls = [];
+  const base = 'http://127.0.0.1:8001/context-control/api/v1';
+  const gateway = create(base, async (url, options) => {
+    calls.push({ url, method: options.method, headers: options.headers });
+    if (url.includes('/library-files/f-cloud/blob') && options.method === 'POST') {
+      return json({ id: 'f-cloud', name: 'deck.pdf', size: 11, type: 'application/pdf', storedInCloud: true });
+    }
+    if (url.endsWith('/library-files') && options.method === 'GET') {
+      return json([{ id: 'f-cloud', name: 'deck.pdf', size: 11, storedInCloud: true }]);
+    }
+    if (url.endsWith('/library-files/f-cloud/blob') && options.method === 'GET') {
+      return new Response(new Blob(['hello cloud'], { type: 'application/pdf' }), {
+        status: 200,
+        headers: { 'Content-Type': 'application/pdf' }
+      });
+    }
+    throw new Error(`Unexpected URL: ${url}`);
+  });
+
+  const up = await gateway.uploadLibraryBlob('f-cloud', new Blob(['hello cloud'], { type: 'application/pdf' }), {
+    name: 'deck.pdf',
+    folder: 'investors',
+    folderName: 'Investors',
+    sensitivity: 'confidential',
+    access: 'mcp'
+  });
+  assert.equal(up.storedInCloud, true);
+  assert.equal(calls[0].headers['X-Context-Control'], 'upload');
+
+  const files = await gateway.listLibraryFiles();
+  assert.equal(files.length, 1);
+  assert.equal(files[0].id, 'f-cloud');
+
+  const blob = await gateway.fetchLibraryBlob('f-cloud');
+  assert.equal(await blob.text(), 'hello cloud');
+});

@@ -125,11 +125,13 @@
     attachments, icon, e, button, options, fileSize, download, modal, formError, toast, render,
     workspace: () => historyKey, docs: () => state.docs, writable: () => can('writeDocuments'),
     exportable: () => can('exportContext'), contextId: () => ui.libraryContext,
-    viewing: () => ui.page === 'library' && (!gateway || Boolean(state.account))
+    viewing: () => ui.page === 'library' && (!gateway || Boolean(state.account)),
+    cloudStorage: () => Boolean(ui.aiStatus?.cloudStorageEnabled)
   });
   attachments.configure?.({
     gateway: () => gateway,
-    folderName: id => docById(id)?.title || vault.folderName?.(id) || 'Inbox'
+    folderName: id => docById(id)?.title || vault.folderName?.(id) || 'Inbox',
+    cloudStorage: () => Boolean(ui.aiStatus?.cloudStorageEnabled)
   });
 
   let snapshotRequest = 0;

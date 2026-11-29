@@ -18,10 +18,13 @@ and MCP pipeline:
 from __future__ import annotations
 
 import copy
+import json
 import logging
+import mimetypes
 import os
 import re
 import threading
+import time
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -29,7 +32,7 @@ from typing import Any, Literal
 
 import numpy as np
 from fastapi import APIRouter, FastAPI, HTTPException, Query, Request, Response
-from fastapi.responses import PlainTextResponse
+from fastapi.responses import FileResponse, PlainTextResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 from starlette.concurrency import run_in_threadpool
@@ -63,6 +66,11 @@ logger = logging.getLogger("vaultgraph.api")
 CONTEXT_CONTROL_PATH = Path(__file__).resolve().parents[2] / "frontend" / "context-control"
 EXTRACTION_FILE_LIMIT = 25_000_000
 EXTRACTION_TEXT_LIMIT = 200_000
+
+
+def _is_cloud_uploads_enabled() -> bool:
+    """Return True when cloud-backed original file storage is enabled (e.g. GCP Cloud Run GCS mount)."""
+    return os.getenv("VAULTGRAPH_CLOUD_UPLOADS", "").strip().lower() in {"1", "true", "yes", "on"}
 
 ContextLevel = Literal["low", "medium", "high"]
 LibrarySensitivity = Literal["public", "internal", "confidential", "secret"]
@@ -862,6 +870,8 @@ class ContextControlBackend:
             "embedderBackend": self.kg.embedder.backend_name,
             "storageBackend": self.kg.storage_backend_name,
             "encryptedAtRest": self.kg.is_encrypted_at_rest,
+            "cloudStorageEnabled": _is_cloud_uploads_enabled(),
+            "cloudStorageBucket": (os.getenv("VAULTGRAPH_GCS_BUCKET") or "").strip(),
             "geminiConfigured": gemini_configured,
             "geminiDefaultModel": resolve_gemini_model(),
             "geminiModels": list(GEMINI_MODELS.values()),
@@ -1203,6 +1213,166 @@ class ContextControlBackend:
                     doc["reviewedAt"] = now_iso
             self._persist_unlocked()
 
+    def _library_blob_root(self) -> Path:
+        base = self.kg.allowed_vault_root or Path(os.getenv("VAULTGRAPH_VAULT_ROOT", "./data/vault")).resolve()
+        lib_dir = (base / "library").resolve()
+        lib_dir.mkdir(parents=True, exist_ok=True)
+        return lib_dir
+
+    def _write_blob_meta(self, lib_dir: Path, clean_id: str, meta: dict[str, Any]) -> None:
+        meta_path = (lib_dir / f"{clean_id}.meta.json").resolve()
+        if not meta_path.is_relative_to(lib_dir):
+            return
+        meta_path.write_text(json.dumps(meta, ensure_ascii=False), encoding="utf-8")
+
+    def _hydrate_cloud_library_files_unlocked(self, state: dict[str, Any]) -> None:
+        if not _is_cloud_uploads_enabled():
+            return
+        lib_dir = self._library_blob_root()
+        for meta_file in sorted(lib_dir.glob("*.meta.json")):
+            try:
+                parsed = json.loads(meta_file.read_text(encoding="utf-8"))
+                if not isinstance(parsed, dict):
+                    continue
+                cid = str(parsed.get("id") or "").strip()
+                blob_name = str(parsed.get("blobFilename") or "").strip()
+                if not cid or not blob_name:
+                    continue
+                blob_path = (lib_dir / blob_name).resolve()
+                if not blob_path.is_relative_to(lib_dir) or not blob_path.is_file():
+                    continue
+                if cid not in state["library_files"]:
+                    state["library_files"][cid] = {
+                        "id": cid,
+                        "name": str(parsed.get("name") or blob_name),
+                        "folder": str(parsed.get("folder") or ""),
+                        "folderName": str(parsed.get("folderName") or "Inbox"),
+                        "sensitivity": str(parsed.get("sensitivity") or "internal"),
+                        "access": str(parsed.get("access") or "mcp"),
+                        "trashed": bool(parsed.get("trashed", False)),
+                        "size": int(parsed.get("size") or blob_path.stat().st_size),
+                        "type": str(parsed.get("type") or mimetypes.guess_type(str(parsed.get("name") or ""))[0] or "application/octet-stream"),
+                        "added": int(parsed.get("added") or int(blob_path.stat().st_mtime * 1000)),
+                        "blobFilename": blob_name,
+                        "storedInCloud": True,
+                    }
+            except Exception:
+                continue
+
+    def list_library_files(self) -> list[dict[str, Any]]:
+        with self._lock:
+            state = self.ensure_initialized()
+            self._hydrate_cloud_library_files_unlocked(state)
+            items: list[dict[str, Any]] = []
+            for entry in state["library_files"].values():
+                if not entry.get("storedInCloud"):
+                    continue
+                cid = str(entry["id"])
+                kg_fid = self._lib_kg_file_id(cid)
+                has_context = kg_fid in self.kg.files
+                items.append(
+                    {
+                        "id": cid,
+                        "name": str(entry.get("name") or cid),
+                        "folder": str(entry.get("folder") or ""),
+                        "folderName": str(entry.get("folderName") or "Inbox"),
+                        "sensitivity": str(entry.get("sensitivity") or "internal"),
+                        "access": str(entry.get("access") or "mcp"),
+                        "trashed": bool(entry.get("trashed", False)),
+                        "size": int(entry.get("size") or 0),
+                        "type": str(entry.get("type") or "application/octet-stream"),
+                        "added": int(entry.get("added") or 0),
+                        "status": "indexed" if has_context else "stored",
+                        "hasContext": has_context,
+                        "storedInCloud": True,
+                    }
+                )
+            items.sort(key=lambda x: (-x["added"], x["name"].lower()))
+            return items
+
+    def save_library_blob(
+        self,
+        file_id: str,
+        *,
+        filename: str,
+        raw_bytes: bytes,
+        mime_type: str,
+        folder: str,
+        folder_name: str,
+        sensitivity: LibrarySensitivity,
+        access: LibraryAccess,
+    ) -> dict[str, Any]:
+        if not _is_cloud_uploads_enabled():
+            raise HTTPException(status_code=403, detail="Cloud file uploads are disabled in local mode.")
+        clean_id = re.sub(r"[^A-Za-z0-9._:-]", "-", file_id.strip())[:100]
+        if not clean_id:
+            raise HTTPException(status_code=400, detail="Invalid library file ID.")
+        try:
+            safe_name = sanitize_filename(filename)
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+        if len(raw_bytes) > EXTRACTION_FILE_LIMIT:
+            raise HTTPException(status_code=413, detail="The original exceeds the 25 MB file limit.")
+
+        lib_dir = self._library_blob_root()
+        blob_name = f"{clean_id}_{safe_name}"
+        dest_path = (lib_dir / blob_name).resolve()
+        if not dest_path.is_relative_to(lib_dir):
+            raise HTTPException(status_code=403, detail="Invalid destination path.")
+
+        dest_path.write_bytes(raw_bytes)
+        now_ms = int(time.time() * 1000)
+        resolved_mime = (mime_type or "").split(";")[0].strip() or (
+            mimetypes.guess_type(safe_name)[0] or "application/octet-stream"
+        )
+
+        with self._lock:
+            state = self.ensure_initialized()
+            existing = state["library_files"].get(clean_id, {})
+            meta = {
+                **existing,
+                "id": clean_id,
+                "name": safe_name,
+                "folder": folder.strip(),
+                "folderName": folder_name.strip() or existing.get("folderName") or "Inbox",
+                "sensitivity": sensitivity,
+                "access": access,
+                "trashed": False,
+                "size": len(raw_bytes),
+                "type": resolved_mime,
+                "added": int(existing.get("added") or now_ms),
+                "blobFilename": blob_name,
+                "storedInCloud": True,
+            }
+            state["library_files"][clean_id] = meta
+            self._write_blob_meta(lib_dir, clean_id, meta)
+            self._persist_unlocked()
+            return {
+                "id": clean_id,
+                "name": safe_name,
+                "size": len(raw_bytes),
+                "type": resolved_mime,
+                "storedInCloud": True,
+            }
+
+    def get_library_blob(self, file_id: str) -> tuple[Path, str, str]:
+        if not _is_cloud_uploads_enabled():
+            raise HTTPException(status_code=404, detail="Cloud file storage is not enabled.")
+        clean_id = re.sub(r"[^A-Za-z0-9._:-]", "-", file_id.strip())[:100]
+        if not clean_id:
+            raise HTTPException(status_code=400, detail="Invalid library file ID.")
+        lib_dir = self._library_blob_root()
+        with self._lock:
+            state = self.ensure_initialized()
+            self._hydrate_cloud_library_files_unlocked(state)
+            meta = state["library_files"].get(clean_id)
+            if not meta or not meta.get("blobFilename"):
+                raise HTTPException(status_code=404, detail=f"Cloud file not found: {clean_id}")
+            blob_path = (lib_dir / str(meta["blobFilename"])).resolve()
+            if not blob_path.is_relative_to(lib_dir) or not blob_path.is_file():
+                raise HTTPException(status_code=404, detail=f"Cloud file blob missing: {clean_id}")
+            return blob_path, str(meta.get("name") or blob_path.name), str(meta.get("type") or "application/octet-stream")
+
     def sync_library_file(self, file_id: str, req: LibraryFileSyncRequest) -> dict[str, Any]:
         clean_id = re.sub(r"[^A-Za-z0-9._:-]", "-", file_id.strip())[:100]
         if not clean_id:
@@ -1218,9 +1388,38 @@ class ContextControlBackend:
 
         with self._lock:
             state = self.ensure_initialized()
+            existing = state["library_files"].get(clean_id, {})
+            cloud_fields = (
+                {
+                    "size": existing.get("size", 0),
+                    "type": existing.get("type", "application/octet-stream"),
+                    "added": existing.get("added", int(time.time() * 1000)),
+                    "blobFilename": existing.get("blobFilename", ""),
+                    "storedInCloud": True,
+                }
+                if existing.get("storedInCloud")
+                else {}
+            )
+
             if req.trashed or req.access == "off":
-                state["library_files"].pop(clean_id, None)
                 self.kg.delete_file(kg_fid)
+                if cloud_fields:
+                    meta = {
+                        **existing,
+                        **cloud_fields,
+                        "id": clean_id,
+                        "name": safe_name,
+                        "folder": req.folder.strip(),
+                        "folderName": ws_desc,
+                        "sensitivity": req.sensitivity,
+                        "access": req.access,
+                        "trashed": bool(req.trashed),
+                    }
+                    state["library_files"][clean_id] = meta
+                    if _is_cloud_uploads_enabled():
+                        self._write_blob_meta(self._library_blob_root(), clean_id, meta)
+                else:
+                    state["library_files"].pop(clean_id, None)
                 self._persist_unlocked()
                 return {"status": "removed", "id": clean_id, "kgFileId": kg_fid}
 
@@ -1228,7 +1427,8 @@ class ContextControlBackend:
                 "VAULT_ONLY" if req.access == "local" else _LIB_SENS_TO_KG[req.sensitivity]
             )
             mcp_enabled = req.access == "mcp"
-            state["library_files"][clean_id] = {
+            meta = {
+                **cloud_fields,
                 "id": clean_id,
                 "name": safe_name,
                 "folder": req.folder.strip(),
@@ -1237,6 +1437,9 @@ class ContextControlBackend:
                 "access": req.access,
                 "trashed": False,
             }
+            state["library_files"][clean_id] = meta
+            if cloud_fields and _is_cloud_uploads_enabled():
+                self._write_blob_meta(self._library_blob_root(), clean_id, meta)
 
             if req.content is not None and req.content.strip():
                 self.kg.ensure_workspace(
@@ -1277,10 +1480,18 @@ class ContextControlBackend:
         kg_fid = self._lib_kg_file_id(clean_id)
         with self._lock:
             state = self.ensure_initialized()
-            state["library_files"].pop(clean_id, None)
+            existing = state["library_files"].pop(clean_id, None)
             removed = self.kg.delete_file(kg_fid)
+            if existing and existing.get("blobFilename") and _is_cloud_uploads_enabled():
+                lib_dir = self._library_blob_root()
+                blob_path = (lib_dir / str(existing["blobFilename"])).resolve()
+                if blob_path.is_relative_to(lib_dir):
+                    blob_path.unlink(missing_ok=True)
+                meta_path = (lib_dir / f"{clean_id}.meta.json").resolve()
+                if meta_path.is_relative_to(lib_dir):
+                    meta_path.unlink(missing_ok=True)
             self._persist_unlocked()
-            return {"status": "deleted" if removed else "absent", "id": clean_id}
+            return {"status": "deleted" if (removed or existing) else "absent", "id": clean_id}
 
     def run_test_request(self, req: TestMCPRequest) -> dict[str, Any]:
         self.ensure_initialized()
@@ -1516,6 +1727,57 @@ def register_context_control(app: FastAPI) -> None:
         _verify_local_request(request, write=True)
         cc_backend.sync_sources()
         return Response(status_code=204, headers={"Cache-Control": "no-store"})
+
+    @v1.get("/library-files")
+    def get_library_files(request: Request, response: Response) -> list[dict[str, Any]]:
+        _verify_local_request(request)
+        response.headers["Cache-Control"] = "no-store"
+        return cc_backend.list_library_files()
+
+    @v1.post("/library-files/{file_id}/blob")
+    async def upload_library_blob(
+        file_id: str,
+        request: Request,
+        response: Response,
+        name: str = Query(..., min_length=1, max_length=255),
+        folder: str = Query(default="", max_length=128),
+        folderName: str = Query(default="", max_length=200),
+        sensitivity: LibrarySensitivity = Query(default="internal"),
+        access: LibraryAccess = Query(default="mcp"),
+    ) -> dict[str, Any]:
+        _verify_local_request(request, write=True)
+        chunks: list[bytes] = []
+        total = 0
+        async for chunk in request.stream():
+            total += len(chunk)
+            if total > EXTRACTION_FILE_LIMIT:
+                raise HTTPException(status_code=413, detail="The original exceeds the 25 MB file limit.")
+            chunks.append(chunk)
+        raw_bytes = b"".join(chunks)
+        mime_type = request.headers.get("content-type") or "application/octet-stream"
+        response.headers["Cache-Control"] = "no-store"
+        return await run_in_threadpool(
+            cc_backend.save_library_blob,
+            file_id,
+            filename=name,
+            raw_bytes=raw_bytes,
+            mime_type=mime_type,
+            folder=folder,
+            folder_name=folderName,
+            sensitivity=sensitivity,
+            access=access,
+        )
+
+    @v1.get("/library-files/{file_id}/blob")
+    def download_library_blob(file_id: str, request: Request) -> FileResponse:
+        _verify_local_request(request)
+        blob_path, safe_name, mime_type = cc_backend.get_library_blob(file_id)
+        return FileResponse(
+            path=blob_path,
+            media_type=mime_type,
+            filename=safe_name,
+            headers={"Cache-Control": "no-store"},
+        )
 
     @v1.put("/library-files/{file_id}")
     def put_library_file(

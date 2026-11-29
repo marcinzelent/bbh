@@ -789,3 +789,75 @@ def test_runtime_chat_optional_tavily_web_search(tmp_path: Path, monkeypatch: An
     assert "TAVILY_API_KEY" in no_key.json()["detail"]
     unconfigured_tavily.close()
     kg2.close()
+
+
+def test_cloud_library_blob_upload_list_download_restart_and_delete(tmp_path: Path, monkeypatch: Any) -> None:
+    vault_dir = tmp_path / "gcs_mount"
+    vault_dir.mkdir()
+    monkeypatch.setenv("VAULTGRAPH_VAULT_ROOT", str(vault_dir))
+    monkeypatch.setenv("VAULTGRAPH_CLOUD_UPLOADS", "false")
+
+    client, kg = _make_client(tmp_path / "run1")
+
+    # Disabled by default in local mode
+    st_off = client.get("/context-control/api/v1/status", headers=LOCAL_HEADERS).json()
+    assert st_off["cloudStorageEnabled"] is False
+    denied = client.post(
+        "/context-control/api/v1/library-files/f-cloud-1/blob",
+        params={"name": "contract.pdf", "folder": "business"},
+        headers={**LOCAL_HEADERS, "X-Context-Control": "upload", "Content-Type": "application/pdf"},
+        content=b"%PDF-1.4 sample payload",
+    )
+    assert denied.status_code == 403
+
+    # Enable cloud uploads (as on GCP Cloud Run)
+    monkeypatch.setenv("VAULTGRAPH_CLOUD_UPLOADS", "true")
+    monkeypatch.setenv("VAULTGRAPH_GCS_BUCKET", "test-vaultgraph-uploads")
+    st_on = client.get("/context-control/api/v1/status", headers=LOCAL_HEADERS).json()
+    assert st_on["cloudStorageEnabled"] is True
+    assert st_on["cloudStorageBucket"] == "test-vaultgraph-uploads"
+
+    payload = b"%PDF-1.4 cloud persisted document"
+    up = client.post(
+        "/context-control/api/v1/library-files/f-cloud-1/blob",
+        params={
+            "name": "Acme_Contract.pdf",
+            "folder": "business",
+            "folderName": "Business",
+            "sensitivity": "confidential",
+            "access": "mcp",
+        },
+        headers={**LOCAL_HEADERS, "X-Context-Control": "upload", "Content-Type": "application/pdf"},
+        content=payload,
+    )
+    assert up.status_code == 200
+    assert up.json()["storedInCloud"] is True
+    assert up.json()["size"] == len(payload)
+
+    # List & download back
+    listed = client.get("/context-control/api/v1/library-files", headers=LOCAL_HEADERS).json()
+    assert len(listed) == 1
+    assert listed[0]["id"] == "f-cloud-1"
+    assert listed[0]["name"] == "Acme_Contract.pdf"
+    assert listed[0]["storedInCloud"] is True
+
+    dl = client.get("/context-control/api/v1/library-files/f-cloud-1/blob", headers=LOCAL_HEADERS)
+    assert dl.status_code == 200
+    assert dl.content == payload
+    kg.close()
+
+    # Simulate Cloud Run cold restart (fresh SQLite DB, same mounted GCS vault_dir)
+    client2, kg2 = _make_client(tmp_path / "run2")
+    listed_after_restart = client2.get("/context-control/api/v1/library-files", headers=LOCAL_HEADERS).json()
+    assert len(listed_after_restart) == 1
+    assert listed_after_restart[0]["id"] == "f-cloud-1"
+    dl2 = client2.get("/context-control/api/v1/library-files/f-cloud-1/blob", headers=LOCAL_HEADERS)
+    assert dl2.status_code == 200
+    assert dl2.content == payload
+
+    # Delete removes both metadata and blob from mounted bucket
+    del_resp = client2.delete("/context-control/api/v1/library-files/f-cloud-1", headers=LOCAL_HEADERS)
+    assert del_resp.status_code == 200
+    assert client2.get("/context-control/api/v1/library-files", headers=LOCAL_HEADERS).json() == []
+    assert client2.get("/context-control/api/v1/library-files/f-cloud-1/blob", headers=LOCAL_HEADERS).status_code == 404
+    kg2.close()

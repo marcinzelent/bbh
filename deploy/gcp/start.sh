@@ -35,7 +35,8 @@ for idx, item in enumerate(manifest.get("files", []), start=1):
         continue
     file_id = f"f_mock_{idx:02d}"
     dest = vault_root / f"{file_id}_{item['filename']}"
-    shutil.copy2(src, dest)
+    if not dest.is_file():
+        shutil.copyfile(src, dest)
     store.ensure_workspace(
         workspace_id=item["workspace_id"],
         default_sensitivity=item["recommended_sensitivity"],

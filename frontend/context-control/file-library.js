@@ -2,11 +2,13 @@
 
 window.ContextFileLibrary = function ({
   attachments, icon, e, button, options, fileSize, download, modal, formError, toast, render,
-  workspace, docs, writable, exportable = () => true, viewing, contextId
+  workspace, docs, writable, exportable = () => true, viewing, contextId, cloudStorage = () => false
 }) {
   const ALL = ':all';
   const TRASH = ':trash';
-  const statusLabels = { queued: 'Processing', indexed: 'Indexed', stored: 'Stored locally', failed: 'Needs review' };
+  const statusLabel = key => key === 'stored' && cloudStorage()
+    ? 'Stored in cloud'
+    : ({ queued: 'Processing', indexed: 'Indexed', stored: 'Stored locally', failed: 'Needs review' }[key] || key);
   const baseFolders = [{ id: ALL, name: 'Full context' }, { id: attachments.inbox, name: 'Inbox' }];
   const trashFolder = { id: TRASH, name: 'Trash' };
   const localContextLink = id => `#library/context/${encodeURIComponent(id)}`;
@@ -34,7 +36,7 @@ window.ContextFileLibrary = function ({
   const mark = (name) => name.includes('.') ? name.split('.').at(-1).slice(0, 4).toUpperCase() : '';
   const fileType = file => ({ PDF: 'PDF document', DOCX: 'Word document', XLSX: 'Excel workbook', PPTX: 'PowerPoint presentation', MD: 'Markdown document' }[mark(file.name)] || (mark(file.name) ? `${mark(file.name)} file` : 'File'));
   const glyph = (name, large = false) => `<span class="vault-file-glyph${large ? ' large' : ''}" aria-hidden="true">${icon('original', large ? 36 : 26)}<span>${e(mark(name))}</span></span>`;
-  const status = file => `<span class="vault-status ${e(file.status)}"><i></i>${statusLabels[file.status]}</span>`;
+  const status = file => `<span class="vault-status ${e(file.status)}"><i></i>${statusLabel(file.status)}</span>`;
   const sensitivity = file => `<span class="vault-sensitivity">${e(attachments.levels[file.sensitivity])}</span>`;
   const count = number => `${number} ${number === 1 ? 'file' : 'files'}`;
   const sourceCount = number => `${number} ${number === 1 ? 'source file' : 'source files'}`;
@@ -216,16 +218,17 @@ window.ContextFileLibrary = function ({
       : localExtract
         ? `<a href="${localContextLink(file.id)}">${e(attachments.contextDocument(file).name)}</a>`
         : '—';
+    const storageOrigin = cloudStorage() ? 'Cloud Storage' : 'On this device';
     const locationLabel = location === model.folder && location !== TRASH
-      ? 'On this device'
-      : `On this device · ${e(locationName(location))}`;
+      ? storageOrigin
+      : `${storageOrigin} · ${e(locationName(location))}`;
     const details = file.trashed ? 'Restore this file to make its context available again.' : file.error;
     const docTitle = attachments.contextDocument(file).title;
     return `<header class="vault-inspector-head">${glyph(file.name, true)}<div><h3>${e(file.name)}</h3><p>${fileType(file)} · ${fileSize(file.size)}</p></div></header>
       <div class="vault-preview" data-preview-id="${e(file.id)}">
         <div class="vault-paper">
           <strong>${e(docTitle)}</strong>
-          <span class="vault-paper-sub">${e(fileType(file))} · ${e(statusLabels[file.status])}</span>
+          <span class="vault-paper-sub">${e(fileType(file))} · ${e(statusLabel(file.status))}</span>
           <div class="vault-paper-lines" aria-hidden="true"><i></i><i></i><i></i><i></i><i></i></div>
         </div>
       </div>
@@ -259,9 +262,9 @@ window.ContextFileLibrary = function ({
         <div class="vault-toolbar"><div class="vault-tools">${toolbar()}</div>
           <label class="vault-search">${icon('search', 16)}<input id="vault-search" type="search" placeholder="Search files..." aria-label="Search files" autocomplete="off" value="${e(model.query)}"></label>
         </div>
-        ${showDropzone ? button('vault-add', 'Drop files here to store locally', 'upload-cloud', 'vault-drop') : ''}
+        ${showDropzone ? button('vault-add', cloudStorage() ? 'Drop files here to upload to cloud' : 'Drop files here to store locally', 'upload-cloud', 'vault-drop') : ''}
         <div class="vault-table-wrap">${table()}</div>
-        <p class="vault-footer">${icon('lock', 14)} Original files stay on this device.</p>
+        <p class="vault-footer">${icon('lock', 14)} ${cloudStorage() ? 'Uploaded files are stored in Google Cloud Storage.' : 'Original files stay on this device.'}</p>
       </section>
       <aside class="vault-inspector" aria-label="File inspector">${inspector()}</aside>
     </div>`;
@@ -342,7 +345,7 @@ window.ContextFileLibrary = function ({
         view.query = '';
         view.selected = stored[0].id;
         view.checked.clear();
-        toast(`${count(stored.length)} saved locally.`);
+        toast(`${count(stored.length)} ${cloudStorage() ? 'uploaded to cloud storage.' : 'saved locally.'}`);
         await refresh(view);
       }
       await finishImport(view, stored);

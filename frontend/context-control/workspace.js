@@ -224,6 +224,51 @@ window.ContextWorkspace = (() => {
       setPolicy: (threshold, revision) => request('/policy', { method: 'PUT', revision, body: { threshold }, response: 'empty' }),
       setAgent: (id, revision, enabled) => request(`/agents/${segment(id)}`, { method: 'PATCH', revision, body: { enabled }, response: 'empty' }),
       checkSources: () => request('/sync', { method: 'POST', body: {}, response: 'empty' }),
+      listLibraryFiles: () => request('/library-files'),
+      async uploadLibraryBlob(id, blob, { name, folder = '', folderName = '', sensitivity = 'internal', access = 'mcp' } = {}) {
+        const params = new URLSearchParams({
+          name: name || blob?.name || 'file',
+          folder: folder || '',
+          folderName: folderName || '',
+          sensitivity: sensitivity || 'internal',
+          access: access || 'mcp'
+        });
+        let result;
+        try {
+          result = await send(`${origin}/library-files/${segment(id)}/blob?${params.toString()}`, {
+            method: 'POST',
+            headers: {
+              'Content-Type': blob?.type || 'application/octet-stream',
+              'X-Context-Control': 'upload'
+            },
+            body: blob,
+            credentials: 'include',
+            cache: 'no-store',
+            redirect: 'error',
+            signal: AbortSignal.timeout(60000)
+          });
+        } catch {
+          throw new WorkspaceError(0, 'Cloud file upload failed: workspace unreachable.');
+        }
+        if (!result.ok) throw new WorkspaceError(result.status, errors[result.status] || `Cloud upload failed (HTTP ${result.status}).`);
+        return result.json();
+      },
+      async fetchLibraryBlob(id) {
+        let result;
+        try {
+          result = await send(`${origin}/library-files/${segment(id)}/blob`, {
+            method: 'GET',
+            credentials: 'include',
+            cache: 'no-store',
+            redirect: 'error',
+            signal: AbortSignal.timeout(60000)
+          });
+        } catch {
+          throw new WorkspaceError(0, 'Could not download file from cloud storage.');
+        }
+        if (!result.ok) throw new WorkspaceError(result.status, errors[result.status] || `Cloud download failed (HTTP ${result.status}).`);
+        return result.blob();
+      },
       syncLibraryFile: (id, payload) => request(`/library-files/${segment(id)}`, { method: 'PUT', body: payload }),
       removeLibraryFile: (id) => request(`/library-files/${segment(id)}`, { method: 'DELETE' }),
       async testRequest(payload) {
