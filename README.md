@@ -3,6 +3,8 @@
 > **Share relevant knowledge with AI agents—without handing over all your private files.**  
 > Built at **Big Berlin Hack** (**Distil Labs Track**) by **Robin, Sam, Marcin, and Constantin**.
 
+**Demo Video:** [Watch the Vaultr Demo](https://drive.google.com/file/d/1QjIiod4SX7nQRQ4-W9rWqo3m9ReIxMRp/view?pli=1)
+
 ---
 
 ## The Problem
