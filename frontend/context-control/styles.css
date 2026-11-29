@@ -17,20 +17,48 @@
 }
 
 :root {
-  /* Global Monochromatic Colour Tokens */
-  --bg-workspace: #FFFFFF;
+  /* Vaultr Brand Tokens */
+  --vaultr-blue: #0593C6;
+  --vaultr-blue-deep: #035A85;
+  --vaultr-blue-ink: #02466B;
+  --vaultr-sky: #34B6E4;
+  --vaultr-cyan: #8EE4F7;
+  --vaultr-white: #FCFFFF;
+  --accent-rgb: 5, 147, 198;
+
+  /* Global Surface & Text Tokens */
+  --bg-workspace: #FCFFFF;
   --bg-sidebar: #F7F7F7;
   --bg-secondary: #F4F4F4;
-  --bg-hover: #EEEEEE;
-  --bg-selected: #E7E7E7;
-  --border-subtle: #E5E5E5;
-  --border-strong: #D4D4D4;
+  --bg-hover: rgba(5, 147, 198, 0.05);
+  --bg-selected: rgba(5, 147, 198, 0.08);
+  --border-subtle: rgba(5, 147, 198, 0.15);
+  --border-strong: rgba(5, 147, 198, 0.28);
+  --border-accent: rgba(5, 147, 198, 0.55);
+  --divider: rgba(17, 17, 17, 0.06);
   --text-primary: #111111;
   --text-secondary: #666666;
   --text-muted: #858585;
-  --action-primary: #111111;
-  --action-primary-hover: #262626;
+  --text-accent: #04729A;
+  --action-primary: #0593C6;
+  --action-primary-hover: #0482B0;
   --action-primary-fg: #FFFFFF;
+
+  /* Focus, Glass & Elevation */
+  --focus-outline: rgba(5, 147, 198, 0.55);
+  --focus-ring: 0 0 0 3px rgba(5, 147, 198, 0.2);
+  --glass-bg: rgba(255, 255, 255, 0.7);
+  --glass-border: rgba(5, 147, 198, 0.12);
+  --glass-blur: 14px;
+  --shadow-soft-color: rgba(3, 70, 107, 0.08);
+  --shadow-card: 0 1px 2px rgba(3, 70, 107, 0.04), 0 8px 24px rgba(3, 70, 107, 0.06);
+  --shadow-lift: 0 2px 4px rgba(3, 70, 107, 0.05), 0 14px 32px rgba(3, 70, 107, 0.09);
+
+  /* Motion */
+  --ease-out: cubic-bezier(0.22, 1, 0.36, 1);
+  --duration-fast: 140ms;
+  --duration-base: 200ms;
+  --duration-page: 520ms;
 
   /* Restrained Semantic Tokens (Privacy & Security States Only) */
   --semantic-warn-fg: #7A4D10;
@@ -51,9 +79,10 @@
   --space-6: 24px;
   --space-8: 32px;
   --control-height: 38px;
-  --radius-sm: 6px;
-  --radius-md: 8px;
+  --radius-sm: 8px;
+  --radius-md: 12px;
   --radius-lg: 16px;
+  --radius-xl: 20px;
 
   /* Typography */
   --font-sans: 'Inter', -apple-system, BlinkMacSystemFont, sans-serif;
@@ -118,7 +147,7 @@ svg {
 }
 
 :focus-visible {
-  outline: 2px solid var(--text-primary);
+  outline: 2px solid var(--focus-outline);
   outline-offset: 2px;
 }
 
@@ -146,43 +175,212 @@ svg {
 }
 
 /* ==========================================================================
-   Brand Wordmark (Section 2)
+   Brand Wordmark
+   Logo mark: Lucide "copy" glyph (1.75px stroke) rendered as a CSS mask so it
+   inherits the wordmark colour (white on the landing, ink in the sidebar).
    ========================================================================== */
 
 .wordmark {
-  display: inline-block;
+  display: inline-flex;
+  align-items: center;
+  gap: 0.4em;
   font-family: var(--font-sans);
-  font-weight: 800;
-  letter-spacing: -0.065em;
-  color: #111111;
+  font-weight: 600;
+  letter-spacing: -0.03em;
+  color: var(--text-primary);
   line-height: 1;
   transform-origin: left top;
   user-select: none;
   white-space: nowrap;
 }
 
+.wordmark::before {
+  content: '';
+  flex: none;
+  width: 1.1em;
+  height: 1.1em;
+  background: currentColor;
+  -webkit-mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='1.75' stroke-linecap='round' stroke-linejoin='round'%3E%3Crect width='14' height='14' x='8' y='8' rx='3'/%3E%3Cpath d='M4 16c-1.1 0-2-.9-2-2V5c0-1.7 1.3-3 3-3h9c1.1 0 2 .9 2 2'/%3E%3C/svg%3E") center / contain no-repeat;
+  mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='1.75' stroke-linecap='round' stroke-linejoin='round'%3E%3Crect width='14' height='14' x='8' y='8' rx='3'/%3E%3Cpath d='M4 16c-1.1 0-2-.9-2-2V5c0-1.7 1.3-3 3-3h9c1.1 0 2 .9 2 2'/%3E%3C/svg%3E") center / contain no-repeat;
+}
+
 .wordmark-landing {
-  font-size: clamp(32px, 3vw, 36px);
+  font-size: clamp(24px, 2vw, 28px);
+  color: var(--vaultr-white);
 }
 
 .wordmark-sidebar {
-  font-size: 25px;
+  font-size: 21px;
+}
+
+.wordmark-sidebar::before {
+  color: var(--vaultr-blue);
 }
 
 /* ==========================================================================
-   Welcome Landing Screen (Section 3 & 4)
+   Shared Animated Background — "illuminated architectural glass"
+   Layers (back → front):
+     1. base gradient       deep blue → primary → sky (static)
+     2. light field         soft radial light that drifts slowly (animated)
+     3. ribbed glass        vertical flutes via repeating gradients (static)
+     4. sheen + vignette    diffuse highlights and edge falloff (static)
+   Only transform/opacity animate so the light stays on the compositor.
+   ========================================================================== */
+
+.vaultr-backdrop {
+  position: fixed;
+  inset: 0;
+  z-index: 0;
+  display: none;
+  overflow: hidden;
+  pointer-events: none;
+  contain: strict;
+  background:
+    radial-gradient(120% 90% at 100% 100%, rgba(2, 52, 86, 0.55) 0%, rgba(2, 52, 86, 0) 60%),
+    linear-gradient(112deg, #02446B 0%, #035C8A 20%, #0478AC 42%, var(--vaultr-blue) 62%, #18A6DA 82%, #3DB9E6 100%);
+}
+
+.shell.welcome-mode .vaultr-backdrop,
+.vaultr-backdrop.is-dissolving {
+  display: block;
+}
+
+/* During the landing → dashboard hand-off the backdrop sits above the freshly
+   rendered dashboard and dissolves to reveal it. */
+.vaultr-backdrop.is-dissolving {
+  z-index: 60;
+}
+
+.vaultr-backdrop > span {
+  position: absolute;
+  display: block;
+}
+
+/* 2. Light field ---------------------------------------------------------- */
+
+.vaultr-backdrop__light {
+  inset: -25%;
+  will-change: transform;
+  background:
+    radial-gradient(26% 46% at 58% 36%, rgba(160, 236, 250, 0.85) 0%, rgba(110, 214, 244, 0.45) 38%, rgba(52, 182, 228, 0) 72%),
+    radial-gradient(34% 54% at 76% 52%, rgba(64, 196, 238, 0.7) 0%, rgba(52, 182, 228, 0) 70%),
+    radial-gradient(30% 44% at 36% 58%, rgba(28, 160, 214, 0.55) 0%, rgba(28, 160, 214, 0) 72%),
+    radial-gradient(26% 30% at 72% 78%, rgba(96, 214, 244, 0.45) 0%, rgba(96, 214, 244, 0) 70%);
+  animation: vaultr-light-drift 18s ease-in-out infinite alternate;
+}
+
+.vaultr-backdrop__light::before,
+.vaultr-backdrop__light::after {
+  content: '';
+  position: absolute;
+  inset: 0;
+  will-change: transform, opacity;
+}
+
+/* Hot core: the brightest, most diffused glow behind the glass */
+.vaultr-backdrop__light::before {
+  background:
+    radial-gradient(12% 30% at 60% 30%, rgba(236, 253, 255, 0.85) 0%, rgba(190, 244, 253, 0.4) 45%, rgba(190, 244, 253, 0) 75%),
+    radial-gradient(9% 26% at 70% 44%, rgba(210, 248, 255, 0.55) 0%, rgba(210, 248, 255, 0) 72%);
+  animation: vaultr-core-drift 14s ease-in-out infinite alternate;
+}
+
+/* Deep shadow pools that keep the left and lower edges rich */
+.vaultr-backdrop__light::after {
+  background:
+    radial-gradient(38% 42% at 22% 82%, rgba(1, 44, 76, 0.6) 0%, rgba(1, 44, 76, 0) 70%),
+    radial-gradient(30% 40% at 92% 86%, rgba(2, 58, 96, 0.45) 0%, rgba(2, 58, 96, 0) 70%),
+    radial-gradient(28% 36% at 30% 22%, rgba(2, 66, 104, 0.35) 0%, rgba(2, 66, 104, 0) 70%);
+  animation: vaultr-shadow-drift 20s ease-in-out infinite alternate;
+}
+
+/* 3. Ribbed glass (stationary) ------------------------------------------- */
+
+.vaultr-backdrop__glass {
+  inset: 0;
+  background:
+    /* fine flutes: highlight edge → body → shaded edge */
+    repeating-linear-gradient(90deg,
+      rgba(255, 255, 255, 0) 0px,
+      rgba(255, 255, 255, 0.08) 3px,
+      rgba(255, 255, 255, 0.18) 7px,
+      rgba(255, 255, 255, 0.07) 11px,
+      rgba(0, 40, 72, 0.05) 15px,
+      rgba(0, 40, 72, 0.13) 19px,
+      rgba(255, 255, 255, 0) 22px),
+    /* slow, wide modulation so the flutes don't read as a flat pattern */
+    repeating-linear-gradient(90deg,
+      rgba(255, 255, 255, 0.05) 0px,
+      rgba(255, 255, 255, 0) 90px,
+      rgba(0, 40, 72, 0.05) 180px,
+      rgba(255, 255, 255, 0.05) 270px);
+  mix-blend-mode: soft-light;
+  -webkit-mask-image: radial-gradient(85% 95% at 58% 38%, #000 25%, rgba(0, 0, 0, 0.45) 75%, rgba(0, 0, 0, 0.25) 100%);
+  mask-image: radial-gradient(85% 95% at 58% 38%, #000 25%, rgba(0, 0, 0, 0.45) 75%, rgba(0, 0, 0, 0.25) 100%);
+}
+
+/* Specular lines on the flute crests, strongest where the light sits */
+.vaultr-backdrop__glass::after {
+  content: '';
+  position: absolute;
+  inset: 0;
+  background: repeating-linear-gradient(90deg,
+    rgba(255, 255, 255, 0) 0px,
+    rgba(255, 255, 255, 0) 5px,
+    rgba(255, 255, 255, 0.13) 6.5px,
+    rgba(255, 255, 255, 0) 8.5px,
+    rgba(255, 255, 255, 0) 22px);
+  -webkit-mask-image: radial-gradient(45% 70% at 60% 34%, #000 0%, rgba(0, 0, 0, 0) 100%);
+  mask-image: radial-gradient(45% 70% at 60% 34%, #000 0%, rgba(0, 0, 0, 0) 100%);
+}
+
+/* 4. Diffuse sheen + vignette (stationary) ------------------------------- */
+
+.vaultr-backdrop__sheen {
+  inset: 0;
+  background:
+    linear-gradient(90deg, rgba(255, 255, 255, 0) 38%, rgba(255, 255, 255, 0.06) 52%, rgba(255, 255, 255, 0) 66%),
+    linear-gradient(180deg, rgba(255, 255, 255, 0.04) 0%, rgba(255, 255, 255, 0) 30%, rgba(2, 40, 70, 0) 70%, rgba(2, 40, 70, 0.22) 100%),
+    radial-gradient(140% 110% at 55% 40%, rgba(0, 0, 0, 0) 55%, rgba(1, 30, 52, 0.32) 100%);
+}
+
+@keyframes vaultr-light-drift {
+  0%   { transform: translate3d(-4%, -2%, 0) scale(1); }
+  50%  { transform: translate3d(3%, 2%, 0) scale(1.06); }
+  100% { transform: translate3d(6%, -3%, 0) scale(1.02); }
+}
+
+@keyframes vaultr-core-drift {
+  0%   { transform: translate3d(-6%, 3%, 0) scale(0.96); opacity: 0.85; }
+  50%  { transform: translate3d(2%, -2%, 0) scale(1.05); opacity: 1; }
+  100% { transform: translate3d(7%, 2%, 0) scale(1); opacity: 0.9; }
+}
+
+@keyframes vaultr-shadow-drift {
+  0%   { transform: translate3d(3%, 2%, 0); opacity: 1; }
+  100% { transform: translate3d(-4%, -2%, 0); opacity: 0.8; }
+}
+
+/* ==========================================================================
+   Welcome Landing Screen
    ========================================================================== */
 
 .shell.welcome-mode {
   display: block;
   min-height: 100dvh;
-  background: var(--bg-workspace);
+  background: var(--vaultr-blue-deep);
 }
 
 .shell.welcome-mode .sidebar,
 .shell.welcome-mode .edge-menu,
 .shell.welcome-mode .navigation-scrim {
   display: none;
+}
+
+.shell.welcome-mode .workspace {
+  position: relative;
+  z-index: 1;
+  background: transparent;
 }
 
 .shell.welcome-mode .main {
@@ -196,8 +394,9 @@ svg {
   display: flex;
   flex-direction: column;
   justify-content: space-between;
-  background: #FFFFFF;
-  padding: 28px 36px 48px;
+  padding: clamp(24px, 3.6vw, 48px) clamp(24px, 5.4vw, 80px) clamp(32px, 6vh, 64px);
+  background: transparent;
+  color: var(--vaultr-white);
 }
 
 .welcome-top {
@@ -206,41 +405,73 @@ svg {
 }
 
 .welcome-body {
-  width: min(100%, 820px);
+  width: min(100%, 940px);
   margin-block: auto;
-  padding-left: clamp(0px, 4vw, 56px);
-  padding-bottom: clamp(24px, 6vh, 64px);
+  padding-bottom: clamp(24px, 8vh, 96px);
 }
 
 .welcome-headline {
-  font-size: clamp(40px, 5.4vw, 64px);
-  font-weight: 700;
-  line-height: 1.125;
-  letter-spacing: -0.038em;
-  color: var(--text-primary);
-  max-width: 720px;
+  font-size: clamp(42px, 5.8vw, 80px);
+  font-weight: 400;
+  line-height: 1.06;
+  letter-spacing: -0.035em;
+  color: var(--vaultr-white);
+  text-wrap: balance;
 }
 
 .welcome-description {
-  margin-top: 24px;
-  font-size: clamp(16px, 1.3vw, 18px);
+  margin-top: clamp(20px, 2.4vw, 28px);
+  max-width: 500px;
+  font-size: clamp(16px, 1.25vw, 18px);
   font-weight: 400;
   line-height: 1.55;
-  letter-spacing: -0.01em;
-  color: var(--text-secondary);
-  max-width: 500px;
+  letter-spacing: -0.005em;
+  color: rgba(252, 255, 255, 0.86);
 }
 
 .welcome-actions {
-  margin-top: 36px;
+  margin-top: clamp(28px, 3.2vw, 40px);
 }
 
-.welcome-cta {
-  min-height: 44px;
-  padding: 0 24px;
-  border-radius: var(--radius-md);
-  font-size: 14px;
-  font-weight: 500;
+.button.primary.welcome-cta {
+  min-height: 50px;
+  padding: 0 26px 0 30px;
+  gap: 12px;
+  border: 0;
+  border-radius: 999px;
+  background: var(--vaultr-white);
+  color: #0B2433;
+  font-size: 16px;
+  font-weight: 600;
+  letter-spacing: -0.01em;
+  box-shadow: 0 1px 2px rgba(1, 30, 52, 0.12), 0 10px 30px rgba(1, 30, 52, 0.18);
+  transition: transform var(--duration-base) var(--ease-out), box-shadow var(--duration-base) var(--ease-out), background-color var(--duration-base) ease;
+}
+
+.button.primary.welcome-cta::after {
+  content: '';
+  width: 18px;
+  height: 18px;
+  background: currentColor;
+  -webkit-mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='1.75' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M5 12h14'/%3E%3Cpath d='m12 5 7 7-7 7'/%3E%3C/svg%3E") center / contain no-repeat;
+  mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='1.75' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M5 12h14'/%3E%3Cpath d='m12 5 7 7-7 7'/%3E%3C/svg%3E") center / contain no-repeat;
+  transition: transform var(--duration-base) var(--ease-out);
+}
+
+.button.primary.welcome-cta:hover:not(:disabled) {
+  background: #FFFFFF;
+  border-color: transparent;
+  transform: translateY(-1px);
+  box-shadow: 0 2px 4px rgba(1, 30, 52, 0.14), 0 16px 40px rgba(1, 30, 52, 0.24);
+}
+
+.button.primary.welcome-cta:hover:not(:disabled)::after {
+  transform: translateX(3px);
+}
+
+.button.primary.welcome-cta:focus-visible {
+  outline: 2px solid rgba(252, 255, 255, 0.9);
+  outline-offset: 3px;
 }
 
 /* ==========================================================================
@@ -558,7 +789,7 @@ svg {
   border: 1px solid var(--border-subtle);
   border-radius: var(--radius-md);
   background: var(--bg-workspace);
-  box-shadow: 0 8px 24px rgba(17, 17, 17, 0.08);
+  box-shadow: 0 8px 24px var(--shadow-soft-color);
   display: grid;
   gap: 2px;
 }
@@ -694,7 +925,7 @@ svg {
 }
 
 .search-field:focus-within {
-  border-color: var(--text-primary);
+  border-color: var(--border-accent);
   color: var(--text-primary);
 }
 
@@ -751,7 +982,7 @@ svg {
 }
 
 .select-control:focus-within {
-  outline: 2px solid var(--text-primary);
+  outline: 2px solid var(--focus-outline);
   outline-offset: 2px;
 }
 
@@ -1099,7 +1330,7 @@ svg {
 
 .edit-intent[aria-pressed="true"] {
   background: var(--bg-selected);
-  border-color: var(--text-primary);
+  border-color: var(--border-accent);
   color: var(--text-primary);
 }
 
@@ -2140,7 +2371,7 @@ dialog::backdrop {
 .form input:focus,
 .form select:focus,
 .form textarea:focus {
-  border-color: var(--text-primary);
+  border-color: var(--border-accent);
   outline: none;
 }
 
@@ -2392,12 +2623,12 @@ dialog::backdrop {
 
 .folder-option input:checked + .folder-option-body {
   background: var(--bg-selected);
-  border-color: var(--text-primary);
+  border-color: var(--border-accent);
 }
 
 .folder-option input:focus-visible + .folder-option-body,
 .attachment-file-control input:focus-visible + .attachment-file-tile {
-  outline: 2px solid var(--text-primary);
+  outline: 2px solid var(--focus-outline);
   outline-offset: 2px;
 }
 
@@ -2724,7 +2955,7 @@ dialog .toast:not(.visible) {
     visibility: hidden;
     transform: translateX(-100%);
     transition: transform 220ms cubic-bezier(0.22, 1, 0.36, 1), visibility 220ms;
-    box-shadow: 12px 0 32px rgba(17, 17, 17, 0.08);
+    box-shadow: 12px 0 32px var(--shadow-soft-color);
   }
 
   .navigation-open .sidebar {
@@ -2845,4 +3076,200 @@ dialog .toast:not(.visible) {
   margin-bottom: 6px;
   font-size: 13px;
   color: var(--text-primary);
+}
+
+/* ==========================================================================
+   Vaultr Design Layer — shared component styling for every workspace page
+   (Chat, Context, History, Privacy, Connections, Settings). Visual only:
+   no layout or behaviour changes.
+   ========================================================================== */
+
+/* Sidebar */
+.sidebar {
+  border-right-color: var(--divider);
+}
+
+.sidebar-header {
+  margin-bottom: 22px;
+}
+
+.sidebar-new-chat {
+  border-color: var(--border-subtle);
+  background: var(--bg-workspace);
+  box-shadow: 0 1px 2px var(--shadow-soft-color);
+  transition: background-color var(--duration-fast) ease, border-color var(--duration-fast) ease, box-shadow var(--duration-fast) ease;
+}
+
+.sidebar-new-chat:hover:not(:disabled) {
+  background: var(--bg-workspace);
+  border-color: var(--border-strong);
+}
+
+.nav-item {
+  transition: background-color var(--duration-fast) ease, color var(--duration-fast) ease;
+}
+
+.nav-item.active {
+  background: var(--bg-selected);
+  color: var(--text-primary);
+  box-shadow: inset 0 0 0 1px rgba(5, 147, 198, 0.1);
+}
+
+.nav-item.active svg {
+  color: var(--text-accent);
+}
+
+.local-status {
+  border-top-color: var(--divider);
+}
+
+/* Buttons */
+.button,
+.vault-primary,
+.vault-secondary,
+.icon-button {
+  transition: background-color var(--duration-fast) ease, border-color var(--duration-fast) ease, color var(--duration-fast) ease, box-shadow var(--duration-fast) ease;
+}
+
+.button.primary,
+.vault-primary {
+  box-shadow: 0 1px 2px rgba(3, 70, 107, 0.12);
+}
+
+.button.primary:hover:not(:disabled),
+.vault-primary:hover:not(:disabled) {
+  background: var(--action-primary-hover);
+  border-color: var(--action-primary-hover);
+}
+
+.button.secondary:hover:not(:disabled) {
+  border-color: var(--border-strong);
+  background: var(--bg-hover);
+}
+
+/* Prompt box */
+.composer {
+  border-color: var(--border-subtle);
+  border-radius: var(--radius-xl);
+  background: var(--glass-bg);
+  -webkit-backdrop-filter: blur(var(--glass-blur));
+  backdrop-filter: blur(var(--glass-blur));
+  box-shadow: var(--shadow-card);
+  transition: border-color var(--duration-base) ease, box-shadow var(--duration-base) ease;
+}
+
+.composer:focus-within {
+  border-color: var(--border-accent);
+  box-shadow: var(--focus-ring), var(--shadow-card);
+}
+
+.context-chip {
+  border-color: var(--border-subtle);
+  background: var(--bg-workspace);
+  transition: background-color var(--duration-fast) ease, color var(--duration-fast) ease, border-color var(--duration-fast) ease;
+}
+
+.composer .send:not(:disabled) {
+  background: var(--action-primary);
+  border-color: var(--action-primary);
+  color: var(--action-primary-fg);
+}
+
+/* Inputs & fields: shared blue focus ring */
+.search-field,
+.select-control,
+.vault-search,
+.vault-access,
+.form input,
+.form select,
+.form textarea {
+  transition: border-color var(--duration-fast) ease, box-shadow var(--duration-fast) ease;
+}
+
+.search-field:focus-within,
+.vault-search:focus-within,
+.form input:focus,
+.form select:focus,
+.form textarea:focus {
+  border-color: var(--border-accent);
+  box-shadow: var(--focus-ring);
+}
+
+.select-control:focus-within,
+.vault-access:focus-within {
+  outline: none;
+  border-color: var(--border-accent);
+  box-shadow: var(--focus-ring);
+}
+
+/* Cards: soft hover lift */
+.vault-category-card,
+.folder-option-body,
+.attachment-file-tile {
+  transition: background-color var(--duration-fast) ease, border-color var(--duration-fast) ease, box-shadow var(--duration-base) var(--ease-out), transform var(--duration-base) var(--ease-out);
+}
+
+.vault-category-card:hover:not(.selected) {
+  background: var(--bg-workspace);
+  border-color: var(--border-strong);
+  box-shadow: var(--shadow-card);
+  transform: scale(1.01);
+}
+
+.folder-option:hover .folder-option-body {
+  border-color: var(--border-strong);
+}
+
+.policy-surface,
+.endpoint-bar,
+.connector-row {
+  border-color: var(--border-subtle);
+}
+
+/* Menus, dialogs & toast: subtle glass */
+.context-menu-list {
+  border-color: var(--glass-border);
+  border-radius: var(--radius-md);
+  background: rgba(252, 255, 255, 0.92);
+  -webkit-backdrop-filter: blur(var(--glass-blur));
+  backdrop-filter: blur(var(--glass-blur));
+}
+
+dialog {
+  border-color: var(--glass-border);
+  border-radius: var(--radius-lg);
+  box-shadow: 0 24px 64px rgba(3, 70, 107, 0.16);
+}
+
+dialog::backdrop {
+  background: rgba(2, 40, 64, 0.22);
+  -webkit-backdrop-filter: blur(2px);
+  backdrop-filter: blur(2px);
+}
+
+.toast {
+  background: #111111;
+  border-radius: var(--radius-md);
+}
+
+/* Tables & dividers keep a neutral hairline; selection uses the blue tint */
+.data-table th,
+.data-table td,
+.history-row,
+.conversation-header {
+  border-color: var(--divider);
+}
+
+/* Reduced motion: keep the landing light still, keep focus states instant */
+@media (prefers-reduced-motion: reduce) {
+  .vaultr-backdrop__light,
+  .vaultr-backdrop__light::before,
+  .vaultr-backdrop__light::after {
+    animation: none !important;
+  }
+
+  .vault-category-card:hover:not(.selected),
+  .button.primary.welcome-cta:hover:not(:disabled) {
+    transform: none;
+  }
 }

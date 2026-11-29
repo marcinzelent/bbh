@@ -245,7 +245,7 @@
         <span class="wordmark wordmark-landing" id="welcome-wordmark">Vaultr</span>
       </header>
       <div class="welcome-body" id="welcome-body">
-        <h1 class="welcome-headline" id="welcome-headline">Your personal context<br>for AI. Private by design.</h1>
+        <h1 class="welcome-headline" id="welcome-headline">Your personal<br>context for AI.<br>Private by design.</h1>
         <p class="welcome-description">Store your knowledge locally, organise your context, and control what you share with AI.</p>
         <div class="welcome-actions">
           <button type="button" class="button primary welcome-cta" data-action="get-started">Get started</button>
@@ -897,86 +897,62 @@
       return;
     }
 
+    // Landing → dashboard hand-off (≈560 ms, no reload):
+    //   1. landing content fades and settles (200 ms)
+    //   2. the blue glass backdrop is lifted above the freshly rendered
+    //      dashboard and dissolves into white (360 ms) while the sidebar and
+    //      prompt box ease in underneath it.
     ui.transitioning = true;
-    const welcomeMark = $('#welcome-wordmark');
-    const welcomeBody = $('#welcome-body');
-    const fromRect = welcomeMark?.getBoundingClientRect();
+    const backdrop = $('#vaultr-backdrop');
+    const welcomeScreen = $('.welcome-screen');
+    const easing = 'cubic-bezier(0.22, 1, 0.36, 1)';
 
     try {
-      if (welcomeBody) {
-        await welcomeBody.animate(
+      if (welcomeScreen) {
+        await welcomeScreen.animate(
           [
-            { opacity: 1, transform: 'translateY(0)' },
-            { opacity: 0, transform: 'translateY(-12px)' }
+            { opacity: 1, transform: 'none' },
+            { opacity: 0, transform: 'translateY(-6px) scale(0.985)' }
           ],
-          { duration: 150, easing: 'cubic-bezier(0.22, 1, 0.36, 1)', fill: 'forwards' }
+          { duration: 200, easing: 'cubic-bezier(0.4, 0, 1, 1)', fill: 'forwards' }
         ).finished.catch(() => {});
       }
 
+      backdrop?.classList.add('is-dissolving');
       ui.page = 'home';
       window.history.pushState(null, '', '#home');
       render();
 
-      const easing = 'cubic-bezier(0.22, 1, 0.36, 1)';
-      const duration = 270;
       const animations = [];
+      const reveal = (el, from, delay = 0, duration = 340) => {
+        if (!el) return;
+        animations.push(el.animate([from, { opacity: 1, transform: 'none' }], { duration, delay, easing, fill: 'backwards' }).finished.catch(() => {}));
+      };
 
-      const sidebarMark = $('#sidebar-wordmark');
-      if (fromRect && sidebarMark && desktopShell.matches) {
-        const toRect = sidebarMark.getBoundingClientRect();
-        const dx = Math.max(-20, Math.min(20, fromRect.left - toRect.left));
-        const dy = Math.max(-20, Math.min(20, fromRect.top - toRect.top));
-        const scale = fromRect.height && toRect.height ? Math.min(1.45, fromRect.height / toRect.height) : 1.32;
-        animations.push(
-          sidebarMark.animate(
-            [
-              { transform: `translate(${dx}px, ${dy}px) scale(${scale})` },
-              { transform: 'none' }
-            ],
-            { duration, easing }
-          ).finished.catch(() => {})
-        );
+      if (backdrop) {
+        animations.push(backdrop.animate(
+          [
+            { opacity: 1, transform: 'scale(1)' },
+            { opacity: 0, transform: 'scale(1.03)' }
+          ],
+          { duration: 360, easing: 'cubic-bezier(0.33, 0, 0.2, 1)', fill: 'forwards' }
+        ).finished.catch(() => {}));
       }
 
       if (desktopShell.matches) {
-        for (const el of sidebarEl.querySelectorAll('.sidebar-new-chat, .primary-nav, .sidebar-bottom')) {
-          animations.push(
-            el.animate(
-              [
-                { opacity: 0, transform: 'translateX(-12px)' },
-                { opacity: 1, transform: 'none' }
-              ],
-              { duration, easing }
-            ).finished.catch(() => {})
-          );
-        }
+        reveal($('#sidebar-wordmark'), { opacity: 0, transform: 'translateX(-8px)' }, 80);
+        sidebarEl.querySelectorAll('.sidebar-new-chat, .primary-nav, .sidebar-bottom').forEach((el, index) => {
+          reveal(el, { opacity: 0, transform: 'translateX(-10px)' }, 110 + index * 40);
+        });
       }
 
-      const composer = $('#chat-form') || $('#start-frame');
-      if (composer) {
-        animations.push(
-          composer.animate(
-            [
-              { opacity: 0, transform: 'translateY(16px)' },
-              { opacity: 1, transform: 'none' }
-            ],
-            { duration, easing }
-          ).finished.catch(() => {})
-        );
-      }
-
-      const header = $('.conversation-header');
-      if (header) {
-        animations.push(
-          header.animate(
-            [{ opacity: 0 }, { opacity: 1 }],
-            { duration: 220, easing }
-          ).finished.catch(() => {})
-        );
-      }
+      reveal($('#chat-form') || $('#start-frame'), { opacity: 0, transform: 'translateY(10px) scale(0.98)' }, 140, 380);
+      reveal($('.conversation-header'), { opacity: 0, transform: 'none' }, 140, 260);
 
       await Promise.all(animations);
     } finally {
+      backdrop?.classList.remove('is-dissolving');
+      backdrop?.getAnimations?.().forEach(animation => animation.cancel());
       ui.transitioning = false;
       $('#chat-input')?.focus({ preventScroll: true });
     }

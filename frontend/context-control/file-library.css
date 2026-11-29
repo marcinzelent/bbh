@@ -129,12 +129,12 @@
 
 .vault-category-card.selected {
   background: var(--bg-selected);
-  border-color: var(--text-primary);
+  border-color: var(--border-accent);
 }
 
 .vault-category-card.drop-target {
   background: var(--bg-selected);
-  border-color: var(--text-primary);
+  border-color: var(--border-accent);
   border-style: dashed;
 }
 
@@ -282,7 +282,7 @@
 
 .vault-system-btn.drop-target {
   background: var(--bg-selected);
-  border-color: var(--text-primary);
+  border-color: var(--border-accent);
   border-style: dashed;
 }
 
@@ -365,7 +365,7 @@
 }
 
 .vault-search:focus-within {
-  border-color: var(--text-primary);
+  border-color: var(--border-accent);
   color: var(--text-primary);
 }
 
@@ -409,7 +409,7 @@
 .vault-drop.dragging,
 .vault-explorer.dragging .vault-table-wrap {
   background: var(--bg-hover);
-  border-color: var(--text-primary);
+  border-color: var(--border-accent);
   color: var(--text-primary);
 }
 
@@ -629,7 +629,7 @@
   border: 1px solid var(--border-subtle);
   border-radius: var(--radius-md);
   background: var(--bg-workspace);
-  box-shadow: 0 8px 24px rgba(17, 17, 17, 0.08);
+  box-shadow: 0 8px 24px var(--shadow-soft-color);
 }
 
 .vault-row-menu > div .vault-tool {
@@ -882,7 +882,7 @@
 }
 
 .vault-access:focus-within {
-  outline: 2px solid var(--text-primary);
+  outline: 2px solid var(--focus-outline);
   outline-offset: 2px;
 }
 
