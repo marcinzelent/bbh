@@ -12,6 +12,20 @@ python3 -m http.server 4173 --bind 127.0.0.1
 
 Open `http://127.0.0.1:4173/`. Use **Workspace settings** to add the local workspace API and local model endpoint. With no workspace endpoint configured, documents and workspace activity are stored in the browser. If a configured workspace fails to connect, the app shows the connection error. Connected document contents are held in memory. Chat history and the automatic capture preference are stored in the local browser profile, scoped to the API, workspace and person.
 
+## Deploy to GCP (Cloud Run)
+
+Pushes to `master` touching `frontend/context-control/` automatically run unit tests, container/CSP smoke checks, and deploy to Cloud Run via `.github/workflows/frontend-ci-cd.yml`.
+
+To deploy manually from source:
+
+```sh
+gcloud run deploy context-control \
+  --source frontend/context-control \
+  --region europe-west3 \
+  --port 8080 \
+  --allow-unauthenticated
+```
+
 ## Product flows
 
 - **Home and local chat.** The home page opens with a composer scoped to the full context by default. Select a file to limit the chat to that document. Sending the first message moves the composer to the bottom of a conversation. The menu button opens the library, chat history, dashboard and connections. With a local model connected, the app sends selected excerpts to that service for answers and edit proposals. Without a model, it displays matching excerpts. Dictation uses an installed English language pack or the local transcription service.

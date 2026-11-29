@@ -1,0 +1,131 @@
+name: Frontend CI/CD
+
+on:
+  push:
+    branches:
+      - master
+    paths:
+      - 'frontend/context-control/**'
+      - '.github/workflows/frontend-ci-cd.yml'
+  pull_request:
+    paths:
+      - 'frontend/context-control/**'
+      - '.github/workflows/frontend-ci-cd.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: frontend-ci-${{ github.ref }}
+  cancel-in-progress: ${{ github.ref != 'refs/heads/master' }}
+
+jobs:
+  test:
+    name: Test & Smoke Check
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+
+      - name: Run frontend unit tests
+        run: node --test frontend/context-control/test/*.test.cjs
+
+      - name: Build container and run HTTP/CSP smoke check
+        run: |
+          docker build -t context-control:ci frontend/context-control
+          docker run -d --name context-control-ci -p 8080:8080 context-control:ci
+          trap 'docker rm -f context-control-ci >/dev/null 2>&1 || true' EXIT
+          for _ in $(seq 1 15); do
+            if curl -fsS http://127.0.0.1:8080/healthz >/dev/null 2>&1; then
+              break
+            fi
+            sleep 1
+          done
+          curl -fsS http://127.0.0.1:8080/healthz | grep -qx "ok"
+          curl -fsSI http://127.0.0.1:8080/ | grep -qi "^content-security-policy:"
+          curl -fsSI http://127.0.0.1:8080/ | grep -qi "^x-content-type-options: nosniff"
+          curl -fsS http://127.0.0.1:8080/ | grep -q "<title>Context Control</title>"
+          curl -fsS http://127.0.0.1:8080/app.js >/dev/null
+          curl -fsS http://127.0.0.1:8080/styles.css >/dev/null
+
+  deploy:
+    name: Deploy to Cloud Run
+    needs: test
+    if: github.event_name == 'workflow_dispatch' || (github.event_name == 'push' && github.ref == 'refs/heads/master')
+    runs-on: ubuntu-latest
+    concurrency:
+      group: frontend-deploy-production
+      cancel-in-progress: false
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Cloud SDK
+        uses: google-github-actions/setup-gcloud@v2
+
+      - name: Authenticate to Google Cloud
+        id: auth
+        uses: google-github-actions/auth@v2
+        with:
+          credentials_json: ${{ secrets.GCP_CREDENTIALS }}
+          token_format: access_token
+
+      - name: Build and push container image
+        env:
+          ACCESS_TOKEN: ${{ steps.auth.outputs.access_token }}
+          REGISTRY_HOST: ${{ vars.GCP_REGION }}-docker.pkg.dev
+          IMAGE_REPO: ${{ vars.GCP_REGION }}-docker.pkg.dev/${{ vars.GCP_PROJECT_ID }}/${{ vars.ARTIFACT_REPO }}/${{ vars.CLOUD_RUN_SERVICE }}
+          IMAGE_TAG: ${{ github.sha }}
+        run: |
+          printf '%s' "${ACCESS_TOKEN}" | docker login -u oauth2accesstoken --password-stdin "https://${REGISTRY_HOST}"
+          docker build \
+            -t "${IMAGE_REPO}:${IMAGE_TAG}" \
+            -t "${IMAGE_REPO}:latest" \
+            frontend/context-control
+          docker push "${IMAGE_REPO}:${IMAGE_TAG}"
+          docker push "${IMAGE_REPO}:latest"
+
+      - name: Deploy revision to Cloud Run
+        id: deploy
+        env:
+          CLOUDSDK_AUTH_ACCESS_TOKEN: ${{ steps.auth.outputs.access_token }}
+          GCP_PROJECT_ID: ${{ vars.GCP_PROJECT_ID }}
+          GCP_REGION: ${{ vars.GCP_REGION }}
+          CLOUD_RUN_SERVICE: ${{ vars.CLOUD_RUN_SERVICE }}
+          IMAGE_URI: ${{ vars.GCP_REGION }}-docker.pkg.dev/${{ vars.GCP_PROJECT_ID }}/${{ vars.ARTIFACT_REPO }}/${{ vars.CLOUD_RUN_SERVICE }}:${{ github.sha }}
+        run: |
+          URL="$(gcloud run deploy "${CLOUD_RUN_SERVICE}" \
+            --image="${IMAGE_URI}" \
+            --region="${GCP_REGION}" \
+            --project="${GCP_PROJECT_ID}" \
+            --platform=managed \
+            --port=8080 \
+            --memory=512Mi \
+            --cpu=1 \
+            --min-instances=0 \
+            --max-instances=5 \
+            --quiet \
+            --format='value(status.url)')"
+          echo "url=${URL}" >> "${GITHUB_OUTPUT}"
+
+      - name: Verify live Cloud Run endpoint
+        env:
+          SERVICE_URL: ${{ steps.deploy.outputs.url }}
+          DEPLOY_REGION: ${{ vars.GCP_REGION }}
+          COMMIT_SHA: ${{ github.sha }}
+        run: |
+          curl -fsSI "${SERVICE_URL}/" | grep -qi "^content-security-policy:"
+          curl -fsS "${SERVICE_URL}/" | grep -q "<title>Context Control</title>"
+          curl -fsS "${SERVICE_URL}/app.js" >/dev/null
+          {
+            echo "### Context Control Deployed to Cloud Run"
+            echo "- **URL:** ${SERVICE_URL}"
+            echo "- **Region:** \`${DEPLOY_REGION}\`"
+            echo "- **Commit:** \`${COMMIT_SHA}\`"
+          } >> "${GITHUB_STEP_SUMMARY}"
