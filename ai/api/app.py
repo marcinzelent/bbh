@@ -14,22 +14,20 @@ Implements all internal service contracts defined in ARCHITECTURE.md Section 5:
   - POST   /ai/query                   (enforces user ACLs, customer/case scope, VAULT_ONLY, and policies)
   - GET    /ai/audit-events            (admin auth required; persisted in encrypted SQLite)
   - POST   /ai/approvals/{approval_id} (admin auth required; persisted in encrypted SQLite)
+
+Local-only Context Control routes (`/context-control`) live in `ai/api/context_control.py`.
 """
 from __future__ import annotations
 
 import logging
 import os
-import re
 import secrets
 from pathlib import Path
-from tempfile import TemporaryDirectory
 from typing import Any, Literal
 
-from fastapi import Depends, FastAPI, HTTPException, Query, Request, Response
+from fastapi import Depends, FastAPI, HTTPException, Query, Request
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
-from starlette.concurrency import run_in_threadpool
 
 from ai.agents.gemini_ua import (
     DEFAULT_GEMINI_MODEL,
@@ -42,54 +40,14 @@ from ai.agents.gemini_ua import (
     resolve_gemini_api_key,
     resolve_gemini_model,
 )
+from ai.api.context_control import register_context_control
+from ai.api.local_origins import LOCAL_ORIGIN
 from ai.guardian.client import GuardianClient, PrivacyModeType, SensitivityType
-from ai.kg.extractor import SUPPORTED_EXTENSIONS, read_document_text
 from ai.kg.store import KnowledgeGraphStore, UserRecord, UserRoleType, default_storage_path
 from ai.mcp_server.server import VaultGraphMCPDispatcher
 from ai.orchestrator.pipeline import OrchestratorPipeline
 
 logger = logging.getLogger("vaultgraph.api")
-LOCAL_HOSTS = {"localhost", "127.0.0.1", "::1"}
-LOCAL_ORIGIN = r"^https?://(localhost|127\.0\.0\.1|\[::1\])(:\d+)?$"
-CONTEXT_CONTROL_PATH = Path(__file__).resolve().parents[2] / "frontend" / "context-control"
-EXTRACTION_FILE_LIMIT = 25_000_000
-EXTRACTION_TEXT_LIMIT = 200_000
-
-
-async def extract_local_document(
-    request: Request, response: Response, extension: str = Query(min_length=2, max_length=10)
-) -> dict:
-    origin = request.headers.get("origin")
-    if (
-        request.url.hostname not in LOCAL_HOSTS
-        or (origin and not re.fullmatch(LOCAL_ORIGIN, origin))
-        or request.headers.get("X-Context-Control") != "extract"
-    ):
-        raise HTTPException(status_code=403, detail="Local Context Control access is required.")
-    suffix = extension.lower()
-    if suffix not in SUPPORTED_EXTENSIONS:
-        raise HTTPException(status_code=415, detail="This file format cannot be indexed.")
-    try:
-        with TemporaryDirectory() as directory:
-            root = Path(directory)
-            document = root / ("document" + suffix)
-            size = 0
-            with document.open("wb") as target:
-                async for chunk in request.stream():
-                    size += len(chunk)
-                    if size > EXTRACTION_FILE_LIMIT:
-                        raise HTTPException(status_code=413, detail="The original exceeds the 25 MB file limit.")
-                    target.write(chunk)
-            content = (await run_in_threadpool(read_document_text, document, root)).strip()
-    except HTTPException:
-        raise
-    except Exception as exc:
-        logger.info("Local document extraction failed for %s (%s)", suffix, type(exc).__name__)
-        raise HTTPException(status_code=422, detail="The local parser could not extract readable text from this file.") from exc
-    if len(content) > EXTRACTION_TEXT_LIMIT:
-        content = content[:EXTRACTION_TEXT_LIMIT] + "\n\n[Extract limited to the first 200,000 characters]"
-    response.headers["Cache-Control"] = "no-store"
-    return {"content": content}
 
 
 class IngestRequest(BaseModel):
@@ -266,10 +224,7 @@ def create_app(
     app.state.require_user_auth = effective_require_user_auth
     recent_approved_hints: dict[str, list[dict[str, str]]] = {}
 
-    # Extraction returns text to the local browser. Only the existing admin ingestion endpoint writes to the graph.
-    app.add_api_route("/context-control/api/extract", extract_local_document, methods=["POST"])
-    if CONTEXT_CONTROL_PATH.is_dir():
-        app.mount("/context-control", StaticFiles(directory=CONTEXT_CONTROL_PATH, html=True), name="context-control")
+    register_context_control(app)
 
     def is_admin(request: Request) -> bool:
         candidate = _extract_admin_candidate(request)
