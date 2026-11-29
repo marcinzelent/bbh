@@ -427,7 +427,7 @@
     </div>` : `<div class="composer-area">
           <form class="composer" id="chat-form">
             ${pending}
-            <label class="sr-only" for="chat-input">Message</label><textarea id="chat-input" rows="2" placeholder="Ask anything">${e(ui.chatDraft)}</textarea>
+            <label class="sr-only" for="chat-input">Message</label><textarea id="chat-input" rows="2" placeholder="Ask anything"></textarea>
             <div class="composer-tools">
               <div class="composer-context">${canAttach ? `<button type="button" class="icon-button add-attachment" data-action="chat-upload" aria-label="Attach files" title="Attach files"${ui.busy ? ' disabled' : ''}>${icon('plus', 18)}</button>` : ''}${contextControl}${file && can('writeDocuments') ? `<button class="context-chip edit-intent" type="button" data-action="toggle-chat-edit" aria-pressed="${ui.editMode}"${ui.busy ? ' disabled' : ''} aria-label="Suggest an edit" title="Suggest an edit">${icon('sparkles', 15)} <span>Edit</span></button>` : ''}</div>
               <div><span class="voice-label" id="voice-label">${ui.voice ? 'Recording' : ui.voicePending ? 'Preparing microphone…' : ''}</span>
@@ -714,11 +714,26 @@
         ? heading('MCP dashboard', 'Your role cannot view MCP activity.')
         : { home, library, history: historyPage, dashboard, connections, file: filePage, folder: folderPage }[ui.page]());
     main.classList.toggle('main-start', ui.page === 'home' && !clearWorkspace);
+    showChatDraft();
     document.title = ui.page === 'home' ? 'Context Control' : `${activeFile()?.title || docById(ui.folderId)?.title || pages[ui.page]} · Context Control`;
     const reader = $('.reader-content');
     if (reader) reader.scrollTop = readerOffset;
     if (focus) main.focus({ preventScroll: true });
     if (inChatArea()) scrollChat();
+  }
+
+  function resizeLandingPrompt(input) {
+    if (!input?.closest('.start-welcome')) return;
+    input.style.height = 'auto';
+    input.style.height = `${input.scrollHeight}px`;
+  }
+
+  function showChatDraft() {
+    const input = $('#chat-input');
+    if (!input) return;
+    input.value = ui.chatDraft;
+    resizeLandingPrompt(input);
+    return input;
   }
 
   function scrollChat() {
@@ -1283,8 +1298,7 @@
     },
     'starter-question': ({ value }) => {
       ui.chatDraft = value;
-      const input = $('#chat-input');
-      if (input) { input.value = value; input.focus(); }
+      showChatDraft()?.focus();
     },
     new: () => { if (can('writeDocuments')) newDocument(); },
     master: () => openDocument('master'),
@@ -1910,8 +1924,7 @@
   function appendSpeech(transcript) {
     if (!transcript || !inChatArea()) return;
     ui.chatDraft = [ui.chatDraft.trim(), transcript.trim()].filter(Boolean).join(' ');
-    const input = $('#chat-input');
-    if (input) { input.value = ui.chatDraft; input.focus(); }
+    showChatDraft()?.focus();
   }
 
   function stopVoice(cancel = false) {
@@ -2042,7 +2055,10 @@
 
   document.addEventListener('input', (event) => {
     const input = event.target;
-    if (input.id === 'chat-input') ui.chatDraft = input.value;
+    if (input.id === 'chat-input') {
+      ui.chatDraft = input.value;
+      resizeLandingPrompt(input);
+    }
     if (input.id === 'search-input') searchInput(input);
     if (input.id === 'history-query') {
       ui.historyQuery = input.value;
@@ -2123,6 +2139,12 @@
     ui.modal = '';
   });
   window.addEventListener('hashchange', route);
+  let mainWidth;
+  new ResizeObserver(([{ contentRect }]) => {
+    if (contentRect.width === mainWidth) return;
+    mainWidth = contentRect.width;
+    requestAnimationFrame(() => resizeLandingPrompt($('#chat-input')));
+  }).observe(main);
   route();
   if (gateway) refreshWorkspace();
   setInterval(() => {

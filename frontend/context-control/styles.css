@@ -680,6 +680,7 @@ body { background: #fcfcfe; }
 }
 .start-page .composer:focus-within { box-shadow: inset 0 1px 1px #fff, 0 0 0 1px #7b8cae, 0 12px 35px -12px #313d6639; }
 .start-page .composer textarea { font-size: 16px; padding: 6px 7px 0; resize: none; min-height: 55px; }
+.start-welcome .composer textarea { max-height: none; overflow: hidden; }
 .start-page .composer textarea::placeholder { color: #677285; }
 .start-page .context-chip { background: #edf0f7; color: #3d4e6b; border-radius: 7px; border: 1px solid #e7ebf3; font-size: 12px; }
 .start-page .context-picker { min-height: 35px; border-radius: 10px; font-size: 14px; font-weight: 600; }
