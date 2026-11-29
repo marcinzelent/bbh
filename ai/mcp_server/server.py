@@ -246,18 +246,30 @@ class VaultGraphMCPDispatcher:
                 raw_name = str(client_info.get("name") or "").strip()
                 if raw_name:
                     self.agent_client = raw_name[:128]
+            requested_version = params.get("protocolVersion")
+            negotiated_version = (
+                requested_version.strip()
+                if isinstance(requested_version, str) and requested_version.strip()
+                else MCP_PROTOCOL_VERSION
+            )
             return {
                 "jsonrpc": "2.0",
                 "id": msg_id,
                 "result": {
-                    "protocolVersion": MCP_PROTOCOL_VERSION,
-                    "capabilities": {"tools": {}},
+                    "protocolVersion": negotiated_version,
+                    "capabilities": {"tools": {"listChanged": False}},
                     "serverInfo": {"name": "vaultgraph-mcp", "version": "0.2.0"},
                 },
             }
 
         if method == "ping":
             return {"jsonrpc": "2.0", "id": msg_id, "result": {}}
+
+        if method == "resources/list":
+            return {"jsonrpc": "2.0", "id": msg_id, "result": {"resources": []}}
+
+        if method == "prompts/list":
+            return {"jsonrpc": "2.0", "id": msg_id, "result": {"prompts": []}}
 
         if method == "tools/list":
             return {"jsonrpc": "2.0", "id": msg_id, "result": {"tools": TOOL_DEFINITIONS}}

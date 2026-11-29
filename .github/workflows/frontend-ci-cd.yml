@@ -55,9 +55,9 @@ jobs:
           curl -fsS http://127.0.0.1:8080/styles.css >/dev/null
 
   deploy:
-    name: Deploy to Cloud Run
+    name: Deploy to Cloud Run (superseded by gcp-deploy.yml)
     needs: test
-    if: github.event_name == 'workflow_dispatch' || (github.event_name == 'push' && github.ref == 'refs/heads/master')
+    if: false
     runs-on: ubuntu-latest
     concurrency:
       group: frontend-deploy-production

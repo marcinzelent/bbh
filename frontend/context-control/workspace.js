@@ -63,7 +63,8 @@ window.ContextWorkspace = (() => {
       if (
         loc &&
         ['http:', 'https:'].includes(loc.protocol) &&
-        ['localhost', '127.0.0.1', '[::1]'].includes(loc.hostname) &&
+        typeof loc.origin === 'string' &&
+        loc.origin !== 'null' &&
         typeof loc.pathname === 'string' &&
         loc.pathname.startsWith('/context-control')
       ) {
@@ -81,14 +82,21 @@ window.ContextWorkspace = (() => {
     try {
       const stored = JSON.parse(localStorage.getItem(preferenceKey));
       if (strings(stored, ['backend', 'runtime'])) {
-        return { backend: endpoint(stored.backend), runtime: endpoint(stored.runtime) };
+        const chatModel = typeof stored.chatModel === 'string' ? stored.chatModel.trim() : '';
+        return chatModel
+          ? { backend: endpoint(stored.backend), runtime: endpoint(stored.runtime), chatModel }
+          : { backend: endpoint(stored.backend), runtime: endpoint(stored.runtime) };
       }
     } catch { /* Unavailable or invalid preference storage. */ }
     return { backend: '', runtime: fallback.runtime || '' };
   }
 
   function savePreferences(preferences) {
-    localStorage.setItem(preferenceKey, JSON.stringify({ backend: preferences.backend, runtime: preferences.runtime }));
+    const payload = { backend: preferences.backend, runtime: preferences.runtime };
+    if (typeof preferences.chatModel === 'string' && preferences.chatModel.trim()) {
+      payload.chatModel = preferences.chatModel.trim();
+    }
+    localStorage.setItem(preferenceKey, JSON.stringify(payload));
   }
 
   const endpoint = value => value ? window.ContextServices.runtimeUrl(value.trim()) : '';

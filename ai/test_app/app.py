@@ -539,6 +539,44 @@ def create_test_app(
             ],
         }
 
+    register_workbench_routes(
+        app,
+        kg=kg,
+        vault_root=resolved_vault,
+        guardian=guardian,
+        orchestrator=orchestrator,
+        gemini_client=gemini_client,
+        recent_approved_hints=recent_approved_hints,
+        index_path=None,
+    )
+    return app
+
+
+def register_workbench_routes(
+    app: FastAPI,
+    *,
+    kg: KnowledgeGraphStore,
+    vault_root: Path,
+    guardian: GuardianClient,
+    orchestrator: OrchestratorPipeline,
+    gemini_client: GeminiRESTClient | None = None,
+    recent_approved_hints: dict[str, list[dict[str, str]]] | None = None,
+    index_path: str | None = "/workbench",
+) -> None:
+    """Register Developer Workbench UI (`/workbench`) and `/test-api/*` routes onto a FastAPI app."""
+    resolved_vault = vault_root.resolve()
+    resolved_vault.mkdir(parents=True, exist_ok=True)
+    if recent_approved_hints is None:
+        recent_approved_hints = {}
+
+    if index_path:
+        clean_index = "/" + index_path.strip("/")
+
+        @app.get(clean_index, include_in_schema=False)
+        @app.get(f"{clean_index}/", include_in_schema=False)
+        def serve_workbench_index() -> FileResponse:
+            return FileResponse(STATIC_DIR / "index.html")
+
     # ------------------------------------------------------------------
     # Developer Workbench Endpoints (`/test-api/*`)
     # ------------------------------------------------------------------
@@ -571,7 +609,7 @@ def create_test_app(
                 "embedder_backend": kg.embedder.backend_name,
                 "supported_extensions": sorted(SUPPORTED_EXTENSIONS),
                 "vault_root": str(resolved_vault),
-                "kg_path": str(resolved_kg),
+                "kg_path": str(kg.storage_path),
                 "gemini_configured": gemini_configured,
                 "gemini_default_model": resolve_gemini_model(),
                 "gemini_models": list(GEMINI_MODELS.values()),
@@ -1255,8 +1293,6 @@ def create_test_app(
             limit=req.limit,
             write_bundle=req.write_bundle,
         )
-
-    return app
 
 
 app = create_test_app()

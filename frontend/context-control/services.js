@@ -128,7 +128,12 @@ window.ContextServices = (() => {
 
   function runtimeUrl(input) {
     const url = new URL(input);
-    if (!['http:', 'https:'].includes(url.protocol) || !['localhost', '127.0.0.1', '[::1]'].includes(url.hostname) || url.username || url.password || url.search || url.hash) {
+    const pageOrigin = typeof globalThis.location?.origin === 'string' && globalThis.location.origin !== 'null'
+      ? globalThis.location.origin
+      : '';
+    const isLocalHost = ['localhost', '127.0.0.1', '[::1]'].includes(url.hostname);
+    const isSameOrigin = Boolean(pageOrigin) && url.origin === pageOrigin;
+    if (!['http:', 'https:'].includes(url.protocol) || (!isLocalHost && !isSameOrigin) || url.username || url.password || url.search || url.hash) {
       throw new Error('Use an HTTP(S) address on localhost, 127.0.0.1 or [::1].');
     }
     return url.href.replace(/\/+$/, '');
@@ -138,21 +143,37 @@ window.ContextServices = (() => {
     const response = await fetch(runtimeUrl(base) + path, {
       ...options, credentials: 'omit', redirect: 'error', cache: 'no-store', signal: options.signal ? AbortSignal.any([options.signal, AbortSignal.timeout(45000)]) : AbortSignal.timeout(45000)
     });
-    if (!response.ok) throw new Error(`The local service returned HTTP ${response.status}.`);
+    if (!response.ok) {
+      let detail = '';
+      try {
+        const err = await response.json();
+        if (typeof err?.detail === 'string' && err.detail.trim()) detail = err.detail.trim();
+      } catch { /* Non-JSON error response. */ }
+      throw new Error(detail || `The local service returned HTTP ${response.status}.`);
+    }
     return response.json();
   }
 
   const chatHistory = (messages, scope) => messages.filter(message => (message.scope || '') === scope);
 
-  async function chat(base, messages, context) {
+  async function chat(base, messages, context, options = {}) {
     const current = messages.findLast(message => message.role === 'user');
     if (!base) {
       if (!context.length) return 'I found no relevant passage. Try a topic from the library or select a context file.';
       return context.map(section => `### ${section.heading}\n\n${section.text}`).join('\n\n');
     }
+    const payload = {
+      messages: messages.map(({ role, text }) => ({ role, text })),
+      prompt: current.text,
+      context
+    };
+    if (options && options.provider === 'gemini') {
+      payload.provider = 'gemini';
+      if (options.model) payload.model = options.model;
+    }
     const result = await runtimeRequest(base, '/chat', {
       method: 'POST', headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ messages: messages.map(({ role, text }) => ({ role, text })), prompt: current.text, context })
+      body: JSON.stringify(payload)
     });
     if (typeof result.text !== 'string' || !result.text.trim()) throw new Error('The local service returned no reply.');
     return result.text;

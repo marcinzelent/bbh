@@ -27,6 +27,7 @@ from typing import Any, Literal
 
 from fastapi import Depends, FastAPI, HTTPException, Query, Request
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import PlainTextResponse, RedirectResponse
 from pydantic import BaseModel, Field
 
 from ai.agents.gemini_ua import (
@@ -41,7 +42,7 @@ from ai.agents.gemini_ua import (
     resolve_gemini_model,
 )
 from ai.api.context_control import register_context_control
-from ai.api.local_origins import LOCAL_ORIGIN
+from ai.api.local_origins import cors_origin_regex
 from ai.guardian.client import GuardianClient, PrivacyModeType, SensitivityType
 from ai.kg.store import KnowledgeGraphStore, UserRecord, UserRoleType, default_storage_path
 from ai.mcp_server.server import VaultGraphMCPDispatcher
@@ -213,8 +214,16 @@ def create_app(
         else os.getenv("VAULTGRAPH_REQUIRE_USER_AUTH", "").strip().lower() in {"1", "true", "yes", "on"}
     )
 
+    enable_workbench = os.getenv("VAULTGRAPH_ENABLE_WORKBENCH", "").strip().lower() in {"1", "true", "yes", "on"}
     kg = kg_store or KnowledgeGraphStore(storage_path=kg_path, allowed_vault_root=allowed_root)
-    guardian = guardian_client or GuardianClient()
+    if guardian_client is not None:
+        guardian = guardian_client
+    elif enable_workbench:
+        from ai.test_app.app import SelectableGuardianClient
+
+        guardian = SelectableGuardianClient()
+    else:
+        guardian = GuardianClient()
     orc = orchestrator or OrchestratorPipeline(kg=kg, guardian=guardian)
 
     app = FastAPI(
@@ -226,13 +235,13 @@ def create_app(
         ),
     )
 
-    # Restrict CORS to local UI origins only
     app.add_middleware(
         CORSMiddleware,
-        allow_origin_regex=LOCAL_ORIGIN,
+        allow_origin_regex=cors_origin_regex(),
         allow_credentials=True,
         allow_methods=["GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"],
         allow_headers=["*"],
+        expose_headers=["Mcp-Session-Id"],
     )
 
     app.state.kg = kg
@@ -246,7 +255,29 @@ def create_app(
     recent_approved_hints: dict[str, list[dict[str, str]]] = {}
     app.state.recent_approved_hints = recent_approved_hints
 
+    @app.get("/", include_in_schema=False)
+    def root_redirect() -> RedirectResponse:
+        return RedirectResponse(url="/context-control/")
+
+    @app.get("/healthz", include_in_schema=False)
+    def healthz() -> PlainTextResponse:
+        return PlainTextResponse("ok\n")
+
     register_context_control(app)
+
+    if enable_workbench:
+        from ai.test_app.app import register_workbench_routes
+
+        register_workbench_routes(
+            app,
+            kg=kg,
+            vault_root=allowed_root or Path(os.getenv("VAULTGRAPH_VAULT_ROOT", "./data/vault")),
+            guardian=guardian,
+            orchestrator=orc,
+            gemini_client=gemini_client,
+            recent_approved_hints=recent_approved_hints,
+            index_path="/workbench",
+        )
 
     def is_admin(request: Request) -> bool:
         candidate = _extract_admin_candidate(request)
@@ -654,5 +685,5 @@ if __name__ == "__main__":
             app.state.admin_token,
         )
     host = os.getenv("VAULTGRAPH_AI_HOST", "127.0.0.1")
-    port = int(os.getenv("VAULTGRAPH_AI_PORT", "8001"))
+    port = int(os.getenv("VAULTGRAPH_AI_PORT", os.getenv("PORT", "8001")))
     uvicorn.run(app, host=host, port=port, reload=False)

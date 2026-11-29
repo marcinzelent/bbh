@@ -1,0 +1,221 @@
+name: Deploy VaultGraph to GCP Cloud Run
+
+on:
+  push:
+    branches:
+      - master
+    paths:
+      - 'ai/**'
+      - 'frontend/context-control/**'
+      - 'database/**'
+      - 'data/mock_company/**'
+      - 'deploy/**'
+      - 'Dockerfile'
+      - '.dockerignore'
+      - '.github/workflows/gcp-deploy.yml'
+  pull_request:
+    paths:
+      - 'ai/**'
+      - 'frontend/context-control/**'
+      - 'deploy/**'
+      - 'Dockerfile'
+      - '.github/workflows/gcp-deploy.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: gcp-deploy-${{ github.ref }}
+  cancel-in-progress: ${{ github.ref != 'refs/heads/master' }}
+
+jobs:
+  test:
+    name: Backend & Frontend Tests
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v7
+
+      - name: Setup Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v7
+        with:
+          node-version: '24'
+
+      - name: Install Python dependencies
+        run: |
+          python3 -m pip install --upgrade pip
+          pip install fastapi uvicorn pydantic httpx numpy python-multipart cryptography mcp chdb pytest
+
+      - name: Run Python test suite
+        run: python3 -m pytest -q
+
+      - name: Run frontend unit tests
+        run: node --test frontend/context-control/test/*.test.cjs
+
+  deploy:
+    name: Build & Deploy Full Stack to Cloud Run
+    needs: test
+    if: github.event_name == 'workflow_dispatch' || (github.event_name == 'push' && github.ref == 'refs/heads/master')
+    runs-on: ubuntu-latest
+    concurrency:
+      group: vaultgraph-deploy-production
+      cancel-in-progress: false
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v7
+
+      - name: Download Guardian 0.8B GGUF model from GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          mkdir -p ai/guardian/models
+          gh release download guardian-models-v1 \
+            --pattern "guardian-0.8b-q8_0.gguf" \
+            --dir ai/guardian/models \
+            --clobber
+          ls -lh ai/guardian/models/guardian-0.8b-q8_0.gguf
+
+      - name: Set up Cloud SDK
+        uses: google-github-actions/setup-gcloud@v3
+        with:
+          project_id: ${{ vars.GCP_PROJECT_ID }}
+
+      - name: Authenticate to Google Cloud
+        id: auth
+        env:
+          GCP_CREDENTIALS: ${{ secrets.GCP_CREDENTIALS }}
+        run: |
+          python3 - <<'PY'
+          import json, os, subprocess, sys, urllib.parse, urllib.request
+
+          creds = json.loads(os.environ["GCP_CREDENTIALS"])
+          cred_type = creds.get("type")
+
+          if cred_type == "authorized_user":
+              body = urllib.parse.urlencode({
+                  "client_id": creds["client_id"],
+                  "client_secret": creds["client_secret"],
+                  "refresh_token": creds["refresh_token"],
+                  "grant_type": "refresh_token",
+              }).encode("utf-8")
+              req = urllib.request.Request(
+                  "https://oauth2.googleapis.com/token",
+                  data=body,
+                  headers={"Content-Type": "application/x-www-form-urlencoded"},
+                  method="POST",
+              )
+              with urllib.request.urlopen(req, timeout=20) as resp:
+                  token = json.loads(resp.read().decode("utf-8"))["access_token"]
+          elif cred_type == "service_account":
+              subprocess.run(
+                  ["gcloud", "auth", "activate-service-account", "--key-file=-", "--quiet"],
+                  input=os.environ["GCP_CREDENTIALS"].encode("utf-8"),
+                  check=True,
+              )
+              token = subprocess.check_output(
+                  ["gcloud", "auth", "print-access-token"], text=True
+              ).strip()
+          else:
+              sys.exit(f"Unsupported GCP_CREDENTIALS type: {cred_type}")
+
+          print(f"::add-mask::{token}", flush=True)
+          with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as out:
+              out.write(f"access_token={token}\n")
+          PY
+
+      - name: Build and push unified VaultGraph image
+        env:
+          ACCESS_TOKEN: ${{ steps.auth.outputs.access_token }}
+          REGISTRY_HOST: ${{ vars.GCP_REGION }}-docker.pkg.dev
+          IMAGE_REPO: ${{ vars.GCP_REGION }}-docker.pkg.dev/${{ vars.GCP_PROJECT_ID }}/${{ vars.ARTIFACT_REPO }}/${{ vars.CLOUD_RUN_SERVICE }}
+          IMAGE_TAG: ${{ github.sha }}
+        run: |
+          printf '%s' "${ACCESS_TOKEN}" | docker login -u oauth2accesstoken --password-stdin "https://${REGISTRY_HOST}"
+          docker build \
+            -t "${IMAGE_REPO}:${IMAGE_TAG}" \
+            -t "${IMAGE_REPO}:latest" \
+            .
+          docker push "${IMAGE_REPO}:${IMAGE_TAG}"
+          docker push "${IMAGE_REPO}:latest"
+
+      - name: Deploy unified stack to Cloud Run
+        id: deploy
+        env:
+          CLOUDSDK_AUTH_ACCESS_TOKEN: ${{ steps.auth.outputs.access_token }}
+          GCP_PROJECT_ID: ${{ vars.GCP_PROJECT_ID }}
+          GCP_REGION: ${{ vars.GCP_REGION }}
+          CLOUD_RUN_SERVICE: ${{ vars.CLOUD_RUN_SERVICE }}
+          IMAGE_URI: ${{ vars.GCP_REGION }}-docker.pkg.dev/${{ vars.GCP_PROJECT_ID }}/${{ vars.ARTIFACT_REPO }}/${{ vars.CLOUD_RUN_SERVICE }}:${{ github.sha }}
+          GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+        run: |
+          ENV_VARS="VAULTGRAPH_PUBLIC_MODE=true,VAULTGRAPH_ENABLE_WORKBENCH=true,VAULTGRAPH_SEED_MOCK=true,GUARDIAN_BASE_URL=http://127.0.0.1:8081/v1,GUARDIAN_FALLBACK_MODE=deny,GUARDIAN_TIMEOUT_SECONDS=30,LLAMA_THREADS=4"
+          if [ -n "${GEMINI_API_KEY}" ]; then
+            ENV_VARS="${ENV_VARS},GEMINI_API_KEY=${GEMINI_API_KEY}"
+          fi
+          URL="$(gcloud run deploy "${CLOUD_RUN_SERVICE}" \
+            --image="${IMAGE_URI}" \
+            --region="${GCP_REGION}" \
+            --project="${GCP_PROJECT_ID}" \
+            --platform=managed \
+            --port=8080 \
+            --memory=4Gi \
+            --cpu=4 \
+            --cpu-boost \
+            --timeout=300 \
+            --min-instances=0 \
+            --max-instances=1 \
+            --allow-unauthenticated \
+            --set-env-vars="${ENV_VARS}" \
+            --quiet \
+            --format='value(status.url)')"
+          echo "url=${URL}" >> "${GITHUB_OUTPUT}"
+
+      - name: Verify live Cloud Run endpoints (UI, Workbench, Guardian SLM, MCP)
+        env:
+          SERVICE_URL: ${{ steps.deploy.outputs.url }}
+          DEPLOY_REGION: ${{ vars.GCP_REGION }}
+          COMMIT_SHA: ${{ github.sha }}
+        run: |
+          curl -fsS "${SERVICE_URL}/healthz" | grep -qx "ok"
+          curl -fsS "${SERVICE_URL}/context-control/" | grep -Eq "<title>(Vaultr|Context Control)</title>"
+          curl -fsS "${SERVICE_URL}/workbench" | grep -qi "VaultGraph"
+
+          # Wait briefly for llama-server to finish loading the 0.8B GGUF model
+          for _ in $(seq 1 20); do
+            HEALTH="$(curl -fsS "${SERVICE_URL}/health" || true)"
+            if echo "${HEALTH}" | grep -q '"guardian_server_reachable":true'; then
+              echo "Guardian SLM is online!"
+              break
+            fi
+            sleep 2
+          done
+          curl -fsS "${SERVICE_URL}/health"
+
+          # Verify Streamable HTTP MCP endpoint for Claude & ChatGPT
+          curl -fsS -X POST "${SERVICE_URL}/mcp" \
+            -H "Content-Type: application/json" \
+            -H "Accept: application/json, text/event-stream" \
+            -d '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-03-26","capabilities":{},"clientInfo":{"name":"ci-smoke","version":"1.0"}}}' \
+            | grep -q '"vaultgraph-mcp"'
+
+          curl -fsS -X POST "${SERVICE_URL}/mcp" \
+            -H "Content-Type: application/json" \
+            -H "Accept: application/json, text/event-stream" \
+            -d '{"jsonrpc":"2.0","id":2,"method":"tools/list","params":{}}' \
+            | grep -q '"query_knowledge_graph"'
+
+          {
+            echo "### VaultGraph Full Stack Deployed to Cloud Run"
+            echo "- **Context Control UI:** ${SERVICE_URL}/context-control/"
+            echo "- **Dev Workbench:** ${SERVICE_URL}/workbench"
+            echo "- **MCP Endpoint (Claude / ChatGPT):** \`${SERVICE_URL}/mcp\`"
+            echo "- **Health Check:** ${SERVICE_URL}/health"
+            echo "- **Region:** \`${DEPLOY_REGION}\`"
+            echo "- **Commit:** \`${COMMIT_SHA}\`"
+          } >> "${GITHUB_STEP_SUMMARY}"

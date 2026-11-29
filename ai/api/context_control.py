@@ -45,7 +45,13 @@ from ai.agents.gemini_ua import (
     resolve_gemini_model,
 )
 from ai.api.context_control_runtime import build_runtime_router
-from ai.api.local_origins import LOCAL_HOSTS, LOCAL_ORIGIN
+from ai.api.local_origins import (
+    LOCAL_HOSTS,
+    LOCAL_ORIGIN,
+    is_allowed_origin,
+    is_allowed_request_host,
+    is_public_mode,
+)
 from ai.guardian.client import SensitivityType
 from ai.kg.extractor import SUPPORTED_EXTENSIONS, read_document_text, sanitize_filename
 from ai.kg.store import KnowledgeGraphStore
@@ -392,16 +398,16 @@ class TestMCPRequest(BaseModel):
 def _verify_local_request(request: Request, *, write: bool = False) -> None:
     origin = request.headers.get("origin")
     sec_site = (request.headers.get("sec-fetch-site") or "").lower()
-    if request.url.hostname not in LOCAL_HOSTS:
+    if not is_allowed_request_host(request):
         raise HTTPException(status_code=403, detail="Local Context Control access is required.")
-    if origin and not re.fullmatch(LOCAL_ORIGIN, origin):
+    if origin and not is_allowed_origin(request, origin):
         raise HTTPException(status_code=403, detail="Cross-origin access is not permitted.")
     if sec_site == "cross-site":
         raise HTTPException(status_code=403, detail="Cross-site requests are not permitted.")
     if write:
         ctype = (request.headers.get("content-type") or "").lower()
         has_guard = bool(
-            (origin and re.fullmatch(LOCAL_ORIGIN, origin))
+            (origin and is_allowed_origin(request, origin))
             or request.headers.get("If-Match")
             or request.headers.get("X-Context-Control")
             or "application/json" in ctype
@@ -562,7 +568,13 @@ class ContextControlBackend:
         return out
 
     def _mcp_endpoint(self, request: Request) -> str:
-        scheme = request.url.scheme if request.url.scheme in {"http", "https"} else "http"
+        forwarded_proto = (request.headers.get("x-forwarded-proto") or "").split(",")[0].strip().lower()
+        scheme = forwarded_proto if forwarded_proto in {"http", "https"} else (
+            request.url.scheme if request.url.scheme in {"http", "https"} else "http"
+        )
+        forwarded_host = (request.headers.get("x-forwarded-host") or request.headers.get("host") or "").split(",")[0].strip()
+        if forwarded_host:
+            return f"{scheme}://{forwarded_host}/mcp"
         host = request.url.hostname or "127.0.0.1"
         if ":" in host and not host.startswith("["):
             host = f"[{host}]"
@@ -837,6 +849,7 @@ class ContextControlBackend:
         gemini_configured = (
             bool(gemini_client.is_configured) if gemini_client is not None else bool(resolve_gemini_api_key())
         )
+        offline_mode = os.getenv("VAULTGRAPH_OFFLINE_MODE", "").strip().lower() in {"1", "true", "yes", "on"}
         return {
             "guardianReachable": bool(probe["online"]),
             "guardianModel": probe["loaded_model"],
@@ -847,6 +860,7 @@ class ContextControlBackend:
             "geminiConfigured": gemini_configured,
             "geminiDefaultModel": resolve_gemini_model(),
             "geminiModels": list(GEMINI_MODELS.values()),
+            "offlineMode": offline_mode,
             "workspaces": [ws.workspace_id for ws in self.kg.workspaces.values() if ws.mcp_enabled],
             "counts": {
                 "workspaces": len(self.kg.workspaces),
@@ -1334,8 +1348,8 @@ async def extract_local_document(
 ) -> dict:
     origin = request.headers.get("origin")
     if (
-        request.url.hostname not in LOCAL_HOSTS
-        or (origin and not re.fullmatch(LOCAL_ORIGIN, origin))
+        not is_allowed_request_host(request)
+        or (origin and not is_allowed_origin(request, origin))
         or request.headers.get("X-Context-Control") != "extract"
     ):
         raise HTTPException(status_code=403, detail="Local Context Control access is required.")
@@ -1521,51 +1535,107 @@ def register_context_control(app: FastAPI) -> None:
         return cc_backend.run_test_request(req)
 
     app.include_router(v1)
-    app.include_router(build_runtime_router(lambda: app.state.kg.embedder))
+    app.include_router(
+        build_runtime_router(
+            lambda: app.state.kg.embedder,
+            lambda: getattr(app.state, "gemini_client", None),
+        )
+    )
+
+    def _mcp_cors_headers() -> dict[str, str]:
+        if not is_public_mode():
+            return {"Access-Control-Expose-Headers": "Mcp-Session-Id"}
+        return {
+            "Access-Control-Allow-Origin": "*",
+            "Access-Control-Allow-Methods": "GET, POST, DELETE, OPTIONS",
+            "Access-Control-Allow-Headers": (
+                "Content-Type, Accept, Authorization, Mcp-Session-Id, "
+                "Mcp-Protocol-Version, X-MCP-Client-Name, X-VaultGraph-User-Token"
+            ),
+            "Access-Control-Expose-Headers": "Mcp-Session-Id",
+        }
+
+    @app.options("/mcp", tags=["mcp"])
+    def mcp_http_options(request: Request) -> Response:
+        if not is_allowed_request_host(request):
+            raise HTTPException(status_code=403, detail="Local MCP access is required.")
+        return Response(status_code=204, headers=_mcp_cors_headers())
 
     @app.get("/mcp", tags=["mcp"])
-    def mcp_http_info(request: Request) -> dict[str, Any]:
-        if request.url.hostname not in LOCAL_HOSTS:
+    def mcp_http_info(request: Request) -> Any:
+        if not is_allowed_request_host(request):
             raise HTTPException(status_code=403, detail="Local MCP access is required.")
-        return {
+        accept = (request.headers.get("accept") or "").lower()
+        # Per MCP Streamable HTTP spec, return 405 if client requests unsolicited SSE stream
+        # on a stateless server so Claude/ChatGPT don't block waiting for server-push events.
+        if "text/event-stream" in accept and "application/json" not in accept and "text/html" not in accept:
+            return Response(
+                status_code=405,
+                headers={"Allow": "POST, DELETE, OPTIONS", **_mcp_cors_headers()},
+            )
+        import json
+
+        body = {
             "name": "vaultgraph-mcp",
             "protocolVersion": MCP_PROTOCOL_VERSION,
             "transport": "streamable-http",
             "stdioCommand": "python3 -m ai.mcp_server.server",
         }
+        return Response(
+            content=json.dumps(body, ensure_ascii=False),
+            media_type="application/json",
+            headers=_mcp_cors_headers(),
+        )
+
+    @app.delete("/mcp", tags=["mcp"])
+    def mcp_http_delete(request: Request) -> Response:
+        if not is_allowed_request_host(request):
+            raise HTTPException(status_code=403, detail="Local MCP access is required.")
+        return Response(status_code=204, headers=_mcp_cors_headers())
 
     @app.post("/mcp", tags=["mcp"])
     async def mcp_http_jsonrpc(request: Request) -> Response:
-        if request.url.hostname not in LOCAL_HOSTS:
+        if not is_allowed_request_host(request):
             raise HTTPException(status_code=403, detail="Local MCP access is required.")
         try:
             payload = await request.json()
         except Exception as exc:
             raise HTTPException(status_code=400, detail="Invalid JSON-RPC payload.") from exc
 
+        import json
+        import uuid
+
         client_hdr = (request.headers.get("X-MCP-Client-Name") or request.headers.get("User-Agent") or "mcp-http-client").strip()
         user_tok = _extract_mcp_user_token(request, app.state.admin_token)
+        session_id = (request.headers.get("Mcp-Session-Id") or "").strip() or f"mcp_{uuid.uuid4().hex[:12]}"
+        resp_headers = {"Mcp-Session-Id": session_id, **_mcp_cors_headers()}
+
         dispatcher = VaultGraphMCPDispatcher(
             orchestrator=app.state.orchestrator,
             agent_client=client_hdr[:128],
             user_token=user_tok,
+            session_id=session_id,
         )
         try:
             if isinstance(payload, list):
                 replies = [r for item in payload if isinstance(item, dict) and (r := dispatcher.handle_jsonrpc(item)) is not None]
                 if not replies:
-                    return Response(status_code=202)
-                import json
-
-                return Response(content=json.dumps(replies, ensure_ascii=False), media_type="application/json")
+                    return Response(status_code=202, headers=resp_headers)
+                return Response(
+                    content=json.dumps(replies, ensure_ascii=False),
+                    media_type="application/json",
+                    headers=resp_headers,
+                )
             if not isinstance(payload, dict):
                 raise HTTPException(status_code=400, detail="JSON-RPC request must be an object or array.")
             reply = dispatcher.handle_jsonrpc(payload)
             if reply is None:
-                return Response(status_code=202)
-            import json
-
-            return Response(content=json.dumps(reply, ensure_ascii=False), media_type="application/json")
+                return Response(status_code=202, headers=resp_headers)
+            return Response(
+                content=json.dumps(reply, ensure_ascii=False),
+                media_type="application/json",
+                headers=resp_headers,
+            )
         finally:
             dispatcher.close()
 

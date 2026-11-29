@@ -1,18 +1,20 @@
-"""Local AI runtime endpoints for Context Control (`/context-control/api/runtime/*`).
+"""AI runtime endpoints for Context Control / Vaultr (`/context-control/api/runtime/*`).
 
-Implements the local model service contract consumed by `frontend/context-control/services.js`
+Implements the model service contract consumed by `frontend/context-control/services.js`
 and `frontend/context-control/chats.js`:
-  - POST /chat              -> Grounded local Q&A over selected excerpts
+  - POST /chat              -> Grounded Q&A over selected excerpts (local by default; optional opt-in Gemini)
   - POST /organize          -> Single-document Markdown edit proposal
   - POST /organize-context  -> Multi-document collection edit proposals
   - POST /capture-chat      -> Durable context note extraction & target file routing
   - POST /transcribe        -> Optional local Whisper/OpenAI-compatible audio transcription
 
 Security & privacy invariant:
-  Never sends private context documents or chat transcripts to external cloud endpoints.
-  Optional generative LLM (`CONTEXT_CONTROL_LLM_URL`) and speech-to-text (`CONTEXT_CONTROL_STT_URL`)
-  adapters strictly enforce localhost-only targets (`127.0.0.1`, `localhost`, `::1`), with
-  deterministic zero-hallucination extractive/structural fallbacks when offline.
+  Default behavior is 100% local and never sends private context documents or chat transcripts
+  to external cloud endpoints. Optional local generative LLM (`CONTEXT_CONTROL_LLM_URL`) and
+  speech-to-text (`CONTEXT_CONTROL_STT_URL`) adapters strictly enforce localhost-only targets
+  (`127.0.0.1`, `localhost`, `::1`), with deterministic zero-hallucination extractive/structural
+  fallbacks when offline. External Gemini chat (`provider="gemini"`) is strictly opt-in per
+  request and disabled when `VAULTGRAPH_OFFLINE_MODE=true`.
 """
 from __future__ import annotations
 
@@ -29,7 +31,13 @@ import numpy as np
 from fastapi import APIRouter, HTTPException, Request, Response
 from pydantic import BaseModel, Field
 
-from ai.api.local_origins import LOCAL_HOSTS, LOCAL_ORIGIN
+from ai.agents.gemini_ua import (
+    GeminiAPIError,
+    GeminiRESTClient,
+    GeminiUnavailableError,
+    resolve_gemini_model,
+)
+from ai.api.local_origins import LOCAL_HOSTS, is_allowed_origin, is_allowed_request_host
 from ai.kg.embedder import LocalEmbedder
 from ai.kg.store import KnowledgeGraphStore
 
@@ -70,6 +78,8 @@ class RuntimeChatRequest(BaseModel):
     prompt: str = Field(default="", max_length=10_000)
     messages: list[RuntimeChatMessage] = Field(default_factory=list, max_length=100)
     context: list[RuntimeExcerpt] = Field(default_factory=list, max_length=50)
+    provider: Literal["local", "gemini"] = "local"
+    model: str | None = Field(default=None, max_length=128)
 
 
 class RuntimeDocumentInput(BaseModel):
@@ -104,15 +114,15 @@ class RuntimeCaptureChatRequest(BaseModel):
 def verify_local_runtime_request(request: Request) -> None:
     origin = request.headers.get("origin")
     sec_site = (request.headers.get("sec-fetch-site") or "").lower()
-    if request.url.hostname not in LOCAL_HOSTS:
+    if not is_allowed_request_host(request):
         raise HTTPException(status_code=403, detail="Local Context Control access is required.")
-    if origin and not re.fullmatch(LOCAL_ORIGIN, origin):
+    if origin and not is_allowed_origin(request, origin):
         raise HTTPException(status_code=403, detail="Cross-origin access is not permitted.")
     if sec_site == "cross-site":
         raise HTTPException(status_code=403, detail="Cross-site requests are not permitted.")
     ctype = (request.headers.get("content-type") or "").lower()
     if not (
-        (origin and re.fullmatch(LOCAL_ORIGIN, origin))
+        (origin and is_allowed_origin(request, origin))
         or "application/json" in ctype
         or request.headers.get("X-Context-Control")
     ):
@@ -530,7 +540,88 @@ def capture_durable_chat_notes(
     return suggestions
 
 
-def build_runtime_router(get_embedder: Any) -> APIRouter:
+def _call_gemini_chat(
+    prompt: str,
+    messages: list[RuntimeChatMessage],
+    context: list[RuntimeExcerpt],
+    *,
+    model: str | None = None,
+    gemini_client: GeminiRESTClient | None = None,
+) -> tuple[str, str]:
+    offline_env = os.getenv("VAULTGRAPH_OFFLINE_MODE", "").strip().lower() in {"1", "true", "yes", "on"}
+    if offline_env:
+        raise HTTPException(
+            status_code=503,
+            detail="Offline mode is enabled (VAULTGRAPH_OFFLINE_MODE). Switch to Local AI or disable offline mode.",
+        )
+
+    try:
+        resolved_model = resolve_gemini_model(model)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+    owns_client = gemini_client is None
+    client = gemini_client or GeminiRESTClient(temperature=0.2, max_output_tokens=1536)
+    try:
+        if not client.is_configured:
+            raise HTTPException(
+                status_code=503,
+                detail="Gemini API key is not configured. Set GEMINI_API_KEY in .env or the environment.",
+            )
+
+        context_block = "\n\n".join(
+            f"[{c.name} · {c.heading}]\n{c.text.strip()}" for c in context if c.text.strip()
+        )
+        system_instruction = (
+            "You are Vaultr's AI assistant. Answer the user's question clearly and concisely in Markdown. "
+            "When context excerpts from the user's Vaultr library are provided, ground your answer in them "
+            "and cite the relevant facts accurately without inventing unsupported details from the vault. "
+            "If the provided excerpts do not contain the answer, say so clearly."
+        )
+
+        contents: list[dict[str, Any]] = []
+        recent = [m for m in messages[-12:] if m.text.strip()]
+        for msg in recent:
+            contents.append(
+                {
+                    "role": "model" if msg.role == "assistant" else "user",
+                    "parts": [{"text": msg.text.strip()}],
+                }
+            )
+        if not contents:
+            contents.append({"role": "user", "parts": [{"text": prompt or "Hello"}]})
+
+        if context_block:
+            for idx in range(len(contents) - 1, -1, -1):
+                if contents[idx]["role"] == "user":
+                    original_text = contents[idx]["parts"][0]["text"]
+                    contents[idx]["parts"][0]["text"] = (
+                        f"Selected Vaultr context excerpts:\n{context_block}\n\n"
+                        f"User question:\n{original_text}"
+                    )
+                    break
+
+        try:
+            turn = client.generate_turn(
+                model=resolved_model,
+                contents=contents,
+                system_instruction=system_instruction,
+            )
+        except GeminiUnavailableError as exc:
+            raise HTTPException(status_code=503, detail=str(exc)) from exc
+        except GeminiAPIError as exc:
+            raise HTTPException(status_code=502, detail=str(exc)) from exc
+
+        answer = turn.answer_text.strip()
+        if not answer:
+            raise HTTPException(status_code=502, detail="Gemini returned an empty response.")
+        return answer, resolved_model
+    finally:
+        if owns_client:
+            client.close()
+
+
+def build_runtime_router(get_embedder: Any, get_gemini_client: Any = None) -> APIRouter:
     router = APIRouter(prefix="/context-control/api/runtime", tags=["context-control-runtime"])
 
     @router.post("/chat")
@@ -545,6 +636,17 @@ def build_runtime_router(get_embedder: Any) -> APIRouter:
                     prompt = msg.text.strip()
                     break
 
+        if req.provider == "gemini":
+            injected_client = get_gemini_client() if callable(get_gemini_client) else None
+            text, resolved_model = _call_gemini_chat(
+                prompt,
+                req.messages,
+                req.context,
+                model=req.model,
+                gemini_client=injected_client,
+            )
+            return {"text": text, "provider": "gemini", "model": resolved_model}
+
         context_block = "\n\n".join(
             f"[{c.name} · {c.heading}]\n{c.text}" for c in req.context if c.text.strip()
         )
@@ -557,7 +659,7 @@ def build_runtime_router(get_embedder: Any) -> APIRouter:
             user_prompt=f"Context excerpts:\n{context_block or '(none)'}\n\nConversation:\n{history_block}\n\nQuestion: {prompt}",
         )
         text = llm_reply or _synthesize_local_answer(prompt, req.messages, req.context)
-        return {"text": text}
+        return {"text": text, "provider": "local"}
 
     @router.post("/organize")
     def runtime_organize(req: RuntimeOrganizeRequest, request: Request, response: Response) -> dict[str, str]:
@@ -602,8 +704,8 @@ def build_runtime_router(get_embedder: Any) -> APIRouter:
         origin = request.headers.get("origin")
         sec_site = (request.headers.get("sec-fetch-site") or "").lower()
         if (
-            request.url.hostname not in LOCAL_HOSTS
-            or (origin and not re.fullmatch(LOCAL_ORIGIN, origin))
+            not is_allowed_request_host(request)
+            or (origin and not is_allowed_origin(request, origin))
             or sec_site == "cross-site"
             or not (origin or request.headers.get("X-Context-Control"))
         ):
