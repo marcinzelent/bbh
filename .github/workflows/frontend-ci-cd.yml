@@ -26,10 +26,10 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
 
       - name: Setup Node.js
-        uses: actions/setup-node@v4
+        uses: actions/setup-node@v7
         with:
           node-version: '24'
 
@@ -64,17 +64,55 @@ jobs:
       cancel-in-progress: false
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
 
       - name: Set up Cloud SDK
-        uses: google-github-actions/setup-gcloud@v2
+        uses: google-github-actions/setup-gcloud@v3
+        with:
+          project_id: ${{ vars.GCP_PROJECT_ID }}
 
       - name: Authenticate to Google Cloud
         id: auth
-        uses: google-github-actions/auth@v2
-        with:
-          credentials_json: ${{ secrets.GCP_CREDENTIALS }}
-          token_format: access_token
+        env:
+          GCP_CREDENTIALS: ${{ secrets.GCP_CREDENTIALS }}
+        run: |
+          python3 - <<'PY'
+          import json, os, subprocess, sys, urllib.parse, urllib.request
+
+          creds = json.loads(os.environ["GCP_CREDENTIALS"])
+          cred_type = creds.get("type")
+
+          if cred_type == "authorized_user":
+              body = urllib.parse.urlencode({
+                  "client_id": creds["client_id"],
+                  "client_secret": creds["client_secret"],
+                  "refresh_token": creds["refresh_token"],
+                  "grant_type": "refresh_token",
+              }).encode("utf-8")
+              req = urllib.request.Request(
+                  "https://oauth2.googleapis.com/token",
+                  data=body,
+                  headers={"Content-Type": "application/x-www-form-urlencoded"},
+                  method="POST",
+              )
+              with urllib.request.urlopen(req, timeout=20) as resp:
+                  token = json.loads(resp.read().decode("utf-8"))["access_token"]
+          elif cred_type == "service_account":
+              subprocess.run(
+                  ["gcloud", "auth", "activate-service-account", "--key-file=-", "--quiet"],
+                  input=os.environ["GCP_CREDENTIALS"].encode("utf-8"),
+                  check=True,
+              )
+              token = subprocess.check_output(
+                  ["gcloud", "auth", "print-access-token"], text=True
+              ).strip()
+          else:
+              sys.exit(f"Unsupported GCP_CREDENTIALS type: {cred_type}")
+
+          print(f"::add-mask::{token}", flush=True)
+          with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as out:
+              out.write(f"access_token={token}\n")
+          PY
 
       - name: Build and push container image
         env:
