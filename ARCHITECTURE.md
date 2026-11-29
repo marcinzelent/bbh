@@ -168,11 +168,19 @@ VaultGraph prevents cross-sandbox bleed via two rules:
    ```
 2. **Query-Time Metadata Resolution**: `ORC` looks up the latest `(workspace_id, sensitivity, mcp_enabled)` for `file_id` at query time. Moving a file into a `SECRET` sandbox updates enforcement immediately with **zero graph rebuild**.
 
-#### Hybrid Retrieval Steps
+#### Zero-Dependency Multi-Format Document Ingestion (`ai/kg/extractor.py`)
+All enterprise file formats are parsed 100% locally using Python stdlib + `pdftotext` with strict vault-root path validation and a cumulative **25 MB uncompressed XML cap** (zip-bomb protection):
+- **PDF (`.pdf`)**: Layout-preserving `pdftotext -layout` extraction with cross-page sentence stitching, 2-column metadata grid splitting, multi-column table reconstruction, and header/footer stripping.
+- **Office OpenXML (`.docx`, `.pptx`, `.xlsx`)**: Native XML extraction of Word headings/paragraphs/tables, PowerPoint 16:9 slide titles/KPI cards/tables/speaker notes, and multi-sheet Excel workbooks (`sharedStrings.xml` + cached formula values).
+- **Email & Structured Data (`.eml`, `.csv`, `.json`, `.md`, `.txt`, `.yaml`, `.log`)**: RFC 5322 multipart `.eml` parsing (including inline `.csv`/`.json` attachments), header-mapped `Col=Val` CSV formatting, and brace-free hierarchical JSON section formatting.
+- **Section-Cohesive Chunking & Triple Extraction**: Consecutive blocks/rows within the same section are packed up to `max_chars=550`, paired with deterministic entity (`ORGANIZATION`, `PROJECT`, `SERVICE`, `PERSON`, `FINANCIAL_VALUE`, `DATE`) and `Subject -> RELATION -> Object` triple extraction.
+
+#### Hybrid Retrieval Steps (`ai/kg/store.py`)
 1. Pre-filter edges and chunks to `mcp_enabled == true` (and `workspace_id` if provided).
-2. Match query entities against node labels/aliases $\rightarrow$ traverse 1–2 hops across allowed edges in `NetworkX`.
-3. Run cosine similarity between the `all-MiniLM-L6-v2` query embedding and allowed chunk/fact embeddings.
-4. Merge, deduplicate, and pass top-$k$ (`k=3..6`) atomic candidate facts to `ORC`.
+2. Compute IDF-weighted **BM25** lexical scores (with comma-number and plural normalization) alongside **document-context scoring** (`filename` + `workspace_id` + top heading) so document-identifying query terms select the right file globally while specific question terms rank facts inside it.
+3. Match query tokens against entity labels with **degree damping** ($1/\sqrt{\deg(v)}$) and 1-hop subgraph propagation to prevent hub-node dominance.
+4. Combine with 384-dim cosine similarity (`all-MiniLM-L6-v2` when cached locally, or deterministic `numpy-hashed-384d` offline fallback).
+5. Deduplicate and **coalesce same-file subsets** (absorbing redundant single-line triples already contained inside a higher-context chunk) before passing top-$k$ candidate facts to `ORC`.
 
 ---
 

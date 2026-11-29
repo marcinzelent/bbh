@@ -23,6 +23,7 @@ build/
 # Local Vault storage, databases & runtime state
 data/vault/
 data/kg_state.json
+ai/data/
 *.db
 *.sqlite
 *.sqlite3

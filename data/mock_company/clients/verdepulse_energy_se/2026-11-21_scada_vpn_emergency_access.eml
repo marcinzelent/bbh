@@ -1,0 +1,59 @@
+Subject:
+ SECRET [KRITIS OT]: Emergency SCADA Jump-Host Access — Cottbus North BESS
+From: Hannah Richter <h.richter@verdepulse.eu>
+To: Lukas Weber <l.weber@vektorpulse.de>
+Date: Sat, 21 Nov 2026 03:14:09 +0100
+Message-ID: <20261121031409.66104@verdepulse.eu>
+Sensitivity: SECRET
+X-VektorPulse-Classification: SECRET
+MIME-Version: 1.0
+Content-Type: multipart/alternative;
+ boundary="===============1777644010149798266=="
+
+--===============1777644010149798266==
+Content-Type: text/plain; charset="utf-8"
+Content-Transfer-Encoding: quoted-printable
+
+Lukas,
+
+Inverter bank B2 at Substation Cottbus-North (SUB-BB-04) tripped an over-freq=
+uency lock during tonight's storm front. I have opened a 4-hour emergency Wir=
+eGuard OT maintenance window.
+
+Temporary KRITIS OT jump-host parameters (auto-expires 07:30 CET):
+- Bastion Host: 10.88.4.10 (WireGuard tunnel wg-kritis-bb04)
+- Break-glass Account Password: password=3DGridOps!9942#Vp
+- Live Telemetry Stream URI: redis://:VpScada88219x@10.88.4.12:6380/0
+
+Call my direct KRITIS phone (+49 160 99418273) before toggling breaker relay =
+R-04.
+
+Hannah Richter
+Chief Technology Officer | VerdePulse Energy SE
+
+--===============1777644010149798266==
+Content-Type: text/html; charset="utf-8"
+Content-Transfer-Encoding: quoted-printable
+MIME-Version: 1.0
+
+<!DOCTYPE html><html><body style=3D'background:#ffffff;padding:16px;'><div st=
+yle=3D'border-left:3px solid #2563eb;padding-left:12px;margin-bottom:14px;fon=
+t-family:Segoe UI,Arial,sans-serif;font-size:12px;color:#64748b;'>Classificat=
+ion: <strong>SECRET</strong></div><p style=3D'margin:0 0 10px 0;font-family:S=
+egoe UI,Arial,sans-serif;font-size:14px;color:#1e293b;'>Lukas,</p><p style=3D=
+'margin:0 0 10px 0;font-family:Segoe UI,Arial,sans-serif;font-size:14px;color=
+:#1e293b;'>Inverter bank B2 at Substation Cottbus-North (SUB-BB-04) tripped a=
+n over-frequency lock during tonight&#x27;s storm front. I have opened a 4-ho=
+ur emergency WireGuard OT maintenance window.</p><p style=3D'margin:0 0 10px =
+0;font-family:Segoe UI,Arial,sans-serif;font-size:14px;color:#1e293b;'>Tempor=
+ary KRITIS OT jump-host parameters (auto-expires 07:30 CET):<br/>- Bastion Ho=
+st: 10.88.4.10 (WireGuard tunnel wg-kritis-bb04)<br/>- Break-glass Account Pa=
+ssword: password=3DGridOps!9942#Vp<br/>- Live Telemetry Stream URI: redis://:=
+VpScada88219x@10.88.4.12:6380/0</p><p style=3D'margin:0 0 10px 0;font-family:=
+Segoe UI,Arial,sans-serif;font-size:14px;color:#1e293b;'>Call my direct KRITI=
+S phone (+49 160 99418273) before toggling breaker relay R-04.</p><p style=3D=
+'margin:0 0 10px 0;font-family:Segoe UI,Arial,sans-serif;font-size:14px;color=
+:#1e293b;'>Hannah Richter<br/>Chief Technology Officer | VerdePulse Energy SE=
+</p></body></html>
+
+--===============1777644010149798266==--

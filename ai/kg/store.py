@@ -11,9 +11,11 @@ Key security invariant:
 from __future__ import annotations
 
 import json
+import math
 import re
 import threading
 import uuid
+from collections import Counter
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
 from typing import Literal
@@ -23,6 +25,16 @@ import numpy as np
 from ai.guardian.client import scrub_sensitive_spans
 from ai.kg.embedder import LocalEmbedder
 from ai.kg.extractor import chunk_text, extract_nodes_and_triples, read_document_text, sanitize_filename
+
+_QUERY_STOPWORDS = frozenset(
+    {
+        "what", "when", "where", "which", "who", "whom", "whose", "why", "how",
+        "the", "for", "and", "are", "was", "were", "with", "from", "into", "onto",
+        "that", "this", "these", "those", "does", "did", "can", "will", "would",
+        "about", "many", "much", "there", "their", "have", "has", "had", "is", "in",
+        "on", "at", "to", "of", "by", "an", "as", "or", "be", "it",
+    }
+)
 
 SensitivityType = Literal["PUBLIC", "INTERNAL", "CONFIDENTIAL", "SECRET"]
 
@@ -362,13 +374,29 @@ class KnowledgeGraphStore:
                 )
             return {"nodes": visible_nodes, "edges": visible_edges}
 
+    @staticmethod
+    def _tokenize_for_bm25(text: str) -> list[str]:
+        # Normalize numbers with commas (`1,243` -> `1243`) and light English plurals (`ports` -> `port`)
+        decomma = re.sub(r"(?<=\d),(?=\d{3}\b)", "", text.lower())
+        out: list[str] = []
+        for tok in re.findall(r"[a-z0-9äöüß]{2,}", decomma):
+            if tok in _QUERY_STOPWORDS:
+                continue
+            if len(tok) >= 5 and tok.endswith("ies"):
+                tok = tok[:-3] + "y"
+            elif len(tok) >= 4 and tok.endswith("s") and not tok.endswith(("ss", "us", "is", "as", "os")):
+                tok = tok[:-1]
+            if tok not in _QUERY_STOPWORDS:
+                out.append(tok)
+        return out
+
     def retrieve(
         self,
         query: str,
         workspace_id: str | None = None,
         top_k: int = 5,
     ) -> list[CandidateFact]:
-        """Hybrid subgraph + dense vector retrieval strictly over MCP-enabled files/workspaces."""
+        """Hybrid BM25/IDF + dense vector + degree-damped subgraph retrieval over MCP-enabled files."""
         with self._lock:
             allowed_files: dict[str, FileRecord] = {}
             for fid, frec in self.files.items():
@@ -384,50 +412,138 @@ class KnowledgeGraphStore:
                 return []
 
             q_vec = self.embedder.encode_one(query)
-            q_lower = query.lower()
-            q_tokens = {
-                tok
-                for tok in re.findall(r"[a-z0-9]{3,}", q_lower)
-                if tok not in {"what", "when", "where", "which", "who", "how", "the", "for", "and", "are", "with"}
-            }
+            q_tok_list = self._tokenize_for_bm25(query)
+            q_tokens = set(q_tok_list)
 
-            # 1. Seed entity nodes mentioned in the query
-            matched_node_ids: set[str] = set()
-            for nid, node in self.nodes.items():
-                lbl_low = node.label.lower()
-                if len(lbl_low) >= 3 and (
-                    lbl_low in q_lower
-                    or any(tok in lbl_low for tok in q_tokens if len(tok) >= 4)
-                ):
-                    matched_node_ids.add(nid)
-
-            # 2. Score allowed edges (1-hop & 2-hop subgraph boost + vector cosine + token overlap)
             allowed_edges = [e for e in self.edges.values() if e.file_id in allowed_files]
-            hop1_nodes: set[str] = set()
-            for e in allowed_edges:
-                if e.source in matched_node_ids or e.target in matched_node_ids:
-                    hop1_nodes.add(e.source)
-                    hop1_nodes.add(e.target)
+            allowed_chunks = [ch for ch in self.chunks.values() if ch.file_id in allowed_files]
 
+            # Build corpus token statistics (edges + chunks) for IDF-weighted BM25 ranking
+            edge_docs: list[tuple[EdgeRecord, str, str, list[str]]] = []
+            node_degrees: Counter[str] = Counter()
+            for e in allowed_edges:
+                node_degrees[e.source] += 1
+                node_degrees[e.target] += 1
+                src_lbl = self.nodes[e.source].label if e.source in self.nodes else e.source
+                dst_lbl = self.nodes[e.target].label if e.target in self.nodes else e.target
+                toks = self._tokenize_for_bm25(f"{src_lbl} {e.relation} {dst_lbl} {e.fact_text}")
+                edge_docs.append((e, src_lbl, dst_lbl, toks))
+
+            chunk_docs: list[tuple[ChunkRecord, list[str]]] = [
+                (ch, self._tokenize_for_bm25(ch.text)) for ch in allowed_chunks
+            ]
+
+            total_docs = len(edge_docs) + len(chunk_docs)
+            if total_docs == 0:
+                return []
+
+            df: Counter[str] = Counter()
+            total_len = 0
+            for _, _, _, toks in edge_docs:
+                total_len += len(toks)
+                for t in set(toks):
+                    df[t] += 1
+            for _, toks in chunk_docs:
+                total_len += len(toks)
+                for t in set(toks):
+                    df[t] += 1
+
+            avgdl = max(1.0, total_len / total_docs)
+            idf: dict[str, float] = {}
+            for tok in q_tokens:
+                n_q = df.get(tok, 0)
+                # Smooth positive IDF so even small 2-doc corpora reward exact term matches
+                idf[tok] = math.log(1.0 + (total_docs - n_q + 0.5) / (n_q + 0.5)) + 0.25
+            total_q_idf = sum(idf.values()) or 1.0
+
+            def _bm25(doc_toks: list[str]) -> float:
+                if not doc_toks or not q_tokens:
+                    return 0.0
+                tf = Counter(doc_toks)
+                dl = len(doc_toks)
+                k1 = 1.5
+                b = 0.75
+                score = 0.0
+                for tok in q_tokens:
+                    freq = tf.get(tok, 0)
+                    if freq > 0:
+                        denom = freq + k1 * (1.0 - b + b * (dl / avgdl))
+                        score += idf[tok] * ((freq * (k1 + 1.0)) / denom)
+                return score
+
+            # 1. Seed entity nodes by whole-token IDF match, damped by node degree to prevent hub dominance
+            node_match_strength: dict[str, float] = {}
+            if q_tokens:
+                for nid, node in self.nodes.items():
+                    n_toks = set(self._tokenize_for_bm25(node.label))
+                    shared = q_tokens & n_toks
+                    if not shared:
+                        continue
+                    idf_cov = sum(idf[t] for t in shared) / total_q_idf
+                    deg = max(1, node_degrees.get(nid, 1))
+                    damping = 1.0 / math.sqrt(deg)
+                    node_match_strength[nid] = idf_cov * damping
+
+            hop1_strength: dict[str, float] = {}
+            for e in allowed_edges:
+                s_str = node_match_strength.get(e.source, 0.0)
+                t_str = node_match_strength.get(e.target, 0.0)
+                best = max(s_str, t_str)
+                if best > 0.0:
+                    hop1_strength[e.source] = max(hop1_strength.get(e.source, 0.0), best * 0.4)
+                    hop1_strength[e.target] = max(hop1_strength.get(e.target, 0.0), best * 0.4)
+
+            edge_bm25 = [_bm25(toks) for _, _, _, toks in edge_docs]
+            chunk_bm25 = [_bm25(toks) for _, toks in chunk_docs]
+            max_bm25 = max(edge_bm25 + chunk_bm25, default=0.0)
+
+            def _norm_bm25(raw_b: float) -> float:
+                if raw_b <= 0.0 or max_bm25 <= 0.0:
+                    return 0.0
+                return 0.55 * (raw_b / max_bm25) + min(0.25, raw_b * 0.04)
+
+            # Precompute file/workspace/title context tokens so document-identifying query terms
+            # help select the right file globally while letting specific question terms rank facts inside it.
+            first_sec_by_file: dict[str, str] = {}
+            for ch in allowed_chunks:
+                if ch.file_id not in first_sec_by_file and ch.text.startswith("["):
+                    end_br = ch.text.find("]")
+                    if 1 < end_br <= 120:
+                        first_sec_by_file[ch.file_id] = ch.text[1:end_br]
+
+            file_ctx_info: dict[str, tuple[float, set[str]]] = {}
+            for fid, frec in allowed_files.items():
+                stem_words = Path(frec.filename).stem.replace("_", " ").replace("-", " ")
+                ws_words = frec.workspace_id.replace("_", " ").replace("-", " ")
+                top_sec = first_sec_by_file.get(fid, "")
+                ctx_toks = set(self._tokenize_for_bm25(f"{stem_words} {ws_words} {top_sec}"))
+                doc_shared = q_tokens & ctx_toks
+                f_bonus = 0.30 * (sum(idf[t] for t in doc_shared) / total_q_idf) if q_tokens else 0.0
+                spec_q = q_tokens - ctx_toks
+                file_ctx_info[fid] = (f_bonus, spec_q)
+
+            def _ctx_boost(fid: str, doc_tok_set: set[str], raw_b: float, vec_s: float) -> float:
+                if raw_b <= 0.0 and vec_s <= 0.15:
+                    return 0.0
+                f_bonus, spec_q = file_ctx_info[fid]
+                spec_share = (sum(idf[t] for t in (spec_q & doc_tok_set)) / total_q_idf) if q_tokens else 0.0
+                return f_bonus + 0.32 * spec_share
+
+            # 2. Score allowed edges
             candidates: list[CandidateFact] = []
             covered_texts: set[str] = set()
 
-            for e in allowed_edges:
+            for idx, (e, src_lbl, dst_lbl, toks) in enumerate(edge_docs):
                 frec = allowed_files[e.file_id]
-                src_lbl = self.nodes[e.source].label if e.source in self.nodes else e.source
-                dst_lbl = self.nodes[e.target].label if e.target in self.nodes else e.target
+                vec_score = max(0.0, float(np.dot(q_vec, np.asarray(e.vector, dtype=np.float32)))) if e.vector else 0.0
+                lex_score = _norm_bm25(edge_bm25[idx])
 
-                vec_score = float(np.dot(q_vec, np.asarray(e.vector, dtype=np.float32))) if e.vector else 0.0
-                graph_boost = 0.0
-                if e.source in matched_node_ids or e.target in matched_node_ids:
-                    graph_boost = 0.35
-                elif e.source in hop1_nodes or e.target in hop1_nodes:
-                    graph_boost = 0.15
+                direct_node = max(node_match_strength.get(e.source, 0.0), node_match_strength.get(e.target, 0.0))
+                hop_node = max(hop1_strength.get(e.source, 0.0), hop1_strength.get(e.target, 0.0))
+                graph_boost = min(0.22, max(direct_node, hop_node) * 0.28)
+                ctx_boost = _ctx_boost(e.file_id, set(toks), edge_bm25[idx], vec_score)
 
-                e_tokens = set(re.findall(r"[a-z0-9]{3,}", f"{src_lbl} {e.relation} {dst_lbl} {e.fact_text}".lower()))
-                lex_overlap = (len(q_tokens & e_tokens) / max(1, len(q_tokens))) * 0.25 if q_tokens else 0.0
-                total_score = vec_score + graph_boost + lex_overlap
-
+                total_score = vec_score * 0.35 + lex_score + graph_boost + ctx_boost
                 if total_score <= 0.05:
                     continue
 
@@ -447,20 +563,17 @@ class KnowledgeGraphStore:
                     )
                 )
 
-            # 3. Vector + lexical fallback over allowed chunks (catches facts without extracted triples)
+            # 3. Score allowed chunks on the same BM25 + vector scale (catches prose, numbers, multi-sentence logic)
             ordered_covered = sorted(covered_texts, key=len, reverse=True)
-            for ch in self.chunks.values():
-                if ch.file_id not in allowed_files:
-                    continue
+            for idx, (ch, toks) in enumerate(chunk_docs):
                 if self._is_chunk_wholly_covered(ch.text, ordered_covered):
                     continue
-                norm_ch = re.sub(r"\s+", " ", ch.text.strip().lower())
 
                 frec = allowed_files[ch.file_id]
-                vec_score = float(np.dot(q_vec, np.asarray(ch.vector, dtype=np.float32))) if ch.vector else 0.0
-                c_tokens = set(re.findall(r"[a-z0-9]{3,}", norm_ch))
-                lex_overlap = (len(q_tokens & c_tokens) / max(1, len(q_tokens))) * 0.25 if q_tokens else 0.0
-                total_score = vec_score + lex_overlap
+                vec_score = max(0.0, float(np.dot(q_vec, np.asarray(ch.vector, dtype=np.float32)))) if ch.vector else 0.0
+                lex_score = _norm_bm25(chunk_bm25[idx])
+                ctx_boost = _ctx_boost(ch.file_id, set(toks), chunk_bm25[idx], vec_score)
+                total_score = vec_score * 0.35 + lex_score + ctx_boost
                 if total_score <= 0.05:
                     continue
 
@@ -478,24 +591,48 @@ class KnowledgeGraphStore:
                 )
 
             candidates.sort(key=lambda c: c.score, reverse=True)
-            return candidates[:top_k]
+
+            # 4. Deduplicate near-identical evidence texts (and coalesce same-file subsets) so top_k stays diverse
+            deduped: list[CandidateFact] = []
+            seen_evidence: list[str] = []
+            for cand in candidates:
+                raw_ev = (
+                    self.edges[cand.edge_id].fact_text
+                    if (cand.edge_id and cand.edge_id in self.edges)
+                    else cand.fact_text
+                )
+                ev_body = re.sub(r"^\[[^\]]{1,120}\]\s*", "", raw_ev.strip().lower())
+                ev_body = re.sub(r"\s+", " ", ev_body).strip()
+                if any(ev_body == prev or (len(ev_body) >= 18 and ev_body in prev) for prev in seen_evidence):
+                    continue
+                # If `cand` is a multi-line chunk from the same file that wholly contains earlier single-line triples,
+                # coalesce those subsets into `cand` so top_k slots are not wasted repeating identical lines.
+                kept_pairs = [
+                    (prev_c, prev_ev)
+                    for prev_c, prev_ev in zip(deduped, seen_evidence)
+                    if not (prev_c.file_id == cand.file_id and len(prev_ev) >= 15 and prev_ev in ev_body)
+                ]
+                if len(kept_pairs) != len(deduped):
+                    deduped = [p[0] for p in kept_pairs]
+                    seen_evidence = [p[1] for p in kept_pairs]
+                seen_evidence.append(ev_body)
+                deduped.append(cand)
+                if len(deduped) >= top_k:
+                    break
+
+            return deduped
 
     @staticmethod
     def _is_chunk_wholly_covered(ch_text: str, ordered_covered: list[str]) -> bool:
-        """Skip a chunk only if all non-heading prose in it was already captured by extracted edges."""
+        """Skip a chunk only if a single extracted edge already captures its full body text."""
         non_heading_lines = [
             ln.strip() for ln in ch_text.splitlines() if ln.strip() and not ln.lstrip().startswith("#")
         ]
         body = re.sub(r"\s+", " ", " ".join(non_heading_lines)).strip().lower()
-        if not body:
+        body_no_sec = re.sub(r"^\[[^\]]{1,120}\]\s*", "", body).strip()
+        if not body_no_sec:
             return True
-        if any(body in cov for cov in ordered_covered):
-            return True
-        remainder = body
-        for cov in ordered_covered:
-            if cov and cov in remainder:
-                remainder = remainder.replace(cov, " ")
-        return len(re.sub(r"[^a-z0-9]+", "", remainder)) < 12
+        return any(body in cov or body_no_sec in cov for cov in ordered_covered)
 
     def save(self) -> None:
         if not self.storage_path:

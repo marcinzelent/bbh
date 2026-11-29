@@ -1,0 +1,113 @@
+%PDF-1.4
+%‚„œ”
+1 0 obj
+<< /Type /Catalog /Pages 2 0 R >>
+endobj
+2 0 obj
+<< /Type /Pages /Kids [7 0 R] /Count 1 >>
+endobj
+3 0 obj
+<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica /Encoding /WinAnsiEncoding >>
+endobj
+4 0 obj
+<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica-Bold /Encoding /WinAnsiEncoding >>
+endobj
+5 0 obj
+<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica-Oblique /Encoding /WinAnsiEncoding >>
+endobj
+6 0 obj
+<< /Type /Font /Subtype /Type1 /BaseFont /Courier /Encoding /WinAnsiEncoding >>
+endobj
+7 0 obj
+<< /Type /Page /Parent 2 0 R /MediaBox [0 0 595.28 841.89] /Resources << /Font << /F1 3 0 R /F2 4 0 R /F3 5 0 R /F4 6 0 R >> >> /Contents 8 0 R >>
+endobj
+8 0 obj
+<< /Length 5608 >>
+stream
+q 0.024 0.306 0.231 rg 0.00 733.89 595.28 108.00 re f Q
+q 0.020 0.588 0.412 rg 0.00 733.89 595.28 4.00 re f Q
+BT /F2 9.0 Tf 0.576 0.773 0.992 rg 48.00 811.89 Td (VEKTORPULSE DIGITAL GMBH) Tj ET
+q 0.996 0.953 0.780 rg 451.28 805.89 96.00 17.00 re f Q
+BT /F2 8.5 Tf 0.573 0.251 0.055 rg 461.28 810.89 Td (CONFIDENTIAL) Tj ET
+BT /F2 16.5 Tf 1.000 1.000 1.000 rg 48.00 785.89 Td (COMMERCIAL INVOICE & ACCOUNT STATEMENT) Tj ET
+BT /F1 10.0 Tf 0.796 0.835 0.882 rg 48.00 767.89 Td (Cold-Chain IoT Telemetry Platform & SAP S/4HANA Customs Integration) Tj ET
+BT /F1 8.5 Tf 0.580 0.639 0.722 rg 48.00 748.89 Td (Client: Baltic Freight Logistics GmbH    |    Ref: INV-2026-0892    |    Date: 2026-11-05) Tj ET
+q 0.945 0.961 0.976 rg 48.00 641.89 499.28 68.00 re f Q
+q 0.70 w 0.796 0.835 0.882 RG 48.00 641.89 499.28 68.00 re S Q
+BT /F2 8.2 Tf 0.200 0.255 0.333 rg 58.00 693.89 Td (Bill To:) Tj ET
+BT /F1 8.2 Tf 0.059 0.090 0.165 rg 136.00 693.89 Td (Baltic Freight Logistics GmbH \(Hamburg\)) Tj ET
+BT /F2 8.2 Tf 0.200 0.255 0.333 rg 307.64 693.89 Td (Invoice Number:) Tj ET
+BT /F1 8.2 Tf 0.059 0.090 0.165 rg 385.64 693.89 Td (INV-2026-0892) Tj ET
+BT /F2 8.2 Tf 0.200 0.255 0.333 rg 58.00 675.89 Td (Payment Terms:) Tj ET
+BT /F1 8.2 Tf 0.059 0.090 0.165 rg 136.00 675.89 Td (Net-45 days \(Due 2026-12-20\)) Tj ET
+BT /F2 8.2 Tf 0.200 0.255 0.333 rg 307.64 675.89 Td (Total Amount Due:) Tj ET
+BT /F1 8.2 Tf 0.059 0.090 0.165 rg 388.04 675.89 Td (EUR 142,800.00 \(incl. 19% MwSt\)) Tj ET
+BT /F2 8.2 Tf 0.200 0.255 0.333 rg 58.00 657.89 Td (Client AP Contact:) Tj ET
+BT /F1 8.2 Tf 0.059 0.090 0.165 rg 142.80 657.89 Td (Katrin M\366ller \(+49 40 31984410\)) Tj ET
+BT /F2 8.2 Tf 0.200 0.255 0.333 rg 307.64 657.89 Td (Customer VAT ID:) Tj ET
+BT /F1 8.2 Tf 0.059 0.090 0.165 rg 385.64 657.89 Td (DE289441032) Tj ET
+q 0.020 0.588 0.412 rg 48.00 618.89 4.00 15.00 re f Q
+BT /F2 12.0 Tf 0.024 0.306 0.231 rg 58.00 621.89 Td (1. Itemized Professional Services & IoT Cloud Charges) Tj ET
+q 0.70 w 0.886 0.910 0.941 RG 48.00 615.89 m 547.28 615.89 l S Q
+q 0.024 0.306 0.231 rg 48.00 580.89 499.28 21.00 re f Q
+BT /F2 8.8 Tf 1.000 1.000 1.000 rg 54.00 587.39 Td (Line Item Description) Tj ET
+BT /F2 8.8 Tf 1.000 1.000 1.000 rg 313.63 587.39 Td (Quantity / Hours) Tj ET
+BT /F2 8.8 Tf 1.000 1.000 1.000 rg 428.46 587.39 Td (Net Amount \(EUR\)) Tj ET
+q 0.50 w 0.886 0.910 0.941 RG 48.00 548.49 m 547.28 548.49 l S Q
+BT /F2 8.8 Tf 0.118 0.161 0.231 rg 54.00 568.39 Td (LoRaWAN Reefer Telemetry Ingestion Engine \(380) Tj ET
+BT /F2 8.8 Tf 0.118 0.161 0.231 rg 54.00 556.19 Td (Containers\)) Tj ET
+BT /F1 8.8 Tf 0.118 0.161 0.231 rg 313.63 568.39 Td (Fixed Milestone) Tj ET
+BT /F1 8.8 Tf 0.118 0.161 0.231 rg 428.46 568.39 Td (EUR 68,000.00) Tj ET
+q 0.973 0.980 0.988 rg 48.00 524.29 499.28 20.20 re f Q
+q 0.50 w 0.886 0.910 0.941 RG 48.00 524.29 m 547.28 524.29 l S Q
+BT /F2 8.8 Tf 0.118 0.161 0.231 rg 54.00 531.99 Td (SAP S/4HANA & German ATLAS Customs API Connector) Tj ET
+BT /F1 8.8 Tf 0.118 0.161 0.231 rg 313.63 531.99 Td (240 Eng. Hours) Tj ET
+BT /F1 8.8 Tf 0.118 0.161 0.231 rg 428.46 531.99 Td (EUR 38,400.00) Tj ET
+q 0.50 w 0.886 0.910 0.941 RG 48.00 500.09 m 547.28 500.09 l S Q
+BT /F2 8.8 Tf 0.118 0.161 0.231 rg 54.00 507.79 Td (Managed MQTT Broker & Port Digital Twin Hosting \(Q4\)) Tj ET
+BT /F1 8.8 Tf 0.118 0.161 0.231 rg 313.63 507.79 Td (Quarterly Tier) Tj ET
+BT /F1 8.8 Tf 0.118 0.161 0.231 rg 428.46 507.79 Td (EUR 13,600.00) Tj ET
+q 0.973 0.980 0.988 rg 48.00 475.89 499.28 20.20 re f Q
+q 0.50 w 0.886 0.910 0.941 RG 48.00 475.89 m 547.28 475.89 l S Q
+BT /F2 8.8 Tf 0.118 0.161 0.231 rg 54.00 483.59 Td (Subtotal \(Net\)) Tj ET
+BT /F1 8.8 Tf 0.118 0.161 0.231 rg 313.63 483.59 Td (Excl. 19% VAT) Tj ET
+BT /F1 8.8 Tf 0.118 0.161 0.231 rg 428.46 483.59 Td (EUR 120,000.00) Tj ET
+q 0.50 w 0.886 0.910 0.941 RG 48.00 451.69 m 547.28 451.69 l S Q
+BT /F2 8.8 Tf 0.118 0.161 0.231 rg 54.00 459.39 Td (German Value Added Tax \(19% MwSt\)) Tj ET
+BT /F1 8.8 Tf 0.118 0.161 0.231 rg 313.63 459.39 Td (Tax Rate 19%) Tj ET
+BT /F1 8.8 Tf 0.118 0.161 0.231 rg 428.46 459.39 Td (EUR 22,800.00) Tj ET
+q 0.973 0.980 0.988 rg 48.00 427.49 499.28 20.20 re f Q
+q 0.50 w 0.886 0.910 0.941 RG 48.00 427.49 m 547.28 427.49 l S Q
+BT /F2 8.8 Tf 0.118 0.161 0.231 rg 54.00 435.19 Td (Total Invoice Gross) Tj ET
+BT /F1 8.8 Tf 0.118 0.161 0.231 rg 313.63 435.19 Td (Payable Net-45) Tj ET
+BT /F1 8.8 Tf 0.118 0.161 0.231 rg 428.46 435.19 Td (EUR 142,800.00) Tj ET
+q 0.020 0.588 0.412 rg 48.00 406.49 4.00 15.00 re f Q
+BT /F2 12.0 Tf 0.024 0.306 0.231 rg 58.00 409.49 Td (2. Bank Settlement & Direct Debit Mandate) Tj ET
+q 0.70 w 0.886 0.910 0.941 RG 48.00 403.49 m 547.28 403.49 l S Q
+q 0.925 0.992 0.961 rg 48.00 319.89 499.28 69.60 re f Q
+q 0.020 0.588 0.412 rg 48.00 319.89 4.00 69.60 re f Q
+BT /F2 9.6 Tf 0.024 0.306 0.231 rg 60.00 375.49 Td (Confidential Banking & Remittance Details) Tj ET
+BT /F1 9.3 Tf 0.118 0.161 0.231 rg 60.00 361.49 Td (Baltic Freight Logistics GmbH settles approved invoices on Net-45 terms from Hamburger Sparkasse) Tj ET
+BT /F1 9.3 Tf 0.118 0.161 0.231 rg 60.00 348.29 Td (account IBAN DE41 2005 0550 1280 4491 00 \(Accounts Payable Lead: Katrin M\366ller, +49 40 31984410,) Tj ET
+BT /F1 9.3 Tf 0.118 0.161 0.231 rg 60.00 335.09 Td (k.moeller@baltic-freight.de\). Please quote Contract BF-IOT-2026 on all SEPA transfers.) Tj ET
+q 0.5 w 0.580 0.639 0.722 RG 48.00 42.00 m 547.28 42.00 l S Q
+BT /F1 7.8 Tf 0.400 0.455 0.545 rg 48.00 29.00 Td (VektorPulse Digital GmbH  |  Invalidenstra\337e 116, 10115 Berlin, Germany  |  VAT DE341908215) Tj ET
+BT /F2 7.8 Tf 0.400 0.455 0.545 rg 495.28 29.00 Td (Page 1 of 1) Tj ET
+endstream
+endobj
+xref
+0 9
+0000000000 65535 f 
+0000000015 00000 n 
+0000000064 00000 n 
+0000000121 00000 n 
+0000000218 00000 n 
+0000000320 00000 n 
+0000000425 00000 n 
+0000000520 00000 n 
+0000000682 00000 n 
+trailer
+<< /Size 9 /Root 1 0 R >>
+startxref
+6342
+%%EOF

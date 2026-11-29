@@ -1,0 +1,124 @@
+%PDF-1.4
+%‚„œ”
+1 0 obj
+<< /Type /Catalog /Pages 2 0 R >>
+endobj
+2 0 obj
+<< /Type /Pages /Kids [7 0 R] /Count 1 >>
+endobj
+3 0 obj
+<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica /Encoding /WinAnsiEncoding >>
+endobj
+4 0 obj
+<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica-Bold /Encoding /WinAnsiEncoding >>
+endobj
+5 0 obj
+<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica-Oblique /Encoding /WinAnsiEncoding >>
+endobj
+6 0 obj
+<< /Type /Font /Subtype /Type1 /BaseFont /Courier /Encoding /WinAnsiEncoding >>
+endobj
+7 0 obj
+<< /Type /Page /Parent 2 0 R /MediaBox [0 0 595.28 841.89] /Resources << /Font << /F1 3 0 R /F2 4 0 R /F3 5 0 R /F4 6 0 R >> >> /Contents 8 0 R >>
+endobj
+8 0 obj
+<< /Length 7194 >>
+stream
+q 0.059 0.090 0.165 rg 0.00 733.89 595.28 108.00 re f Q
+q 0.008 0.518 0.780 rg 0.00 733.89 595.28 4.00 re f Q
+BT /F2 9.0 Tf 0.576 0.773 0.992 rg 48.00 811.89 Td (VEKTORPULSE DIGITAL GMBH) Tj ET
+q 0.996 0.953 0.780 rg 451.28 805.89 96.00 17.00 re f Q
+BT /F2 8.5 Tf 0.573 0.251 0.055 rg 461.28 810.89 Td (CONFIDENTIAL) Tj ET
+BT /F2 16.5 Tf 1.000 1.000 1.000 rg 48.00 785.89 Td (MASTER SERVICES AGREEMENT \(MSA-2026-HM04\)) Tj ET
+BT /F1 10.0 Tf 0.796 0.835 0.882 rg 48.00 767.89 Td (CloudFHIR Diagnostic Imaging Pipeline & Managed Compliance Hosting) Tj ET
+BT /F1 8.5 Tf 0.580 0.639 0.722 rg 48.00 748.89 Td (Client: Helios MedTech AG    |    Ref: MSA-2026-HM04    |    Date: 2026-10-01) Tj ET
+q 0.945 0.961 0.976 rg 48.00 641.89 499.28 68.00 re f Q
+q 0.70 w 0.796 0.835 0.882 RG 48.00 641.89 499.28 68.00 re S Q
+BT /F2 8.2 Tf 0.200 0.255 0.333 rg 58.00 693.89 Td (Client Entity:) Tj ET
+BT /F1 8.2 Tf 0.059 0.090 0.165 rg 136.00 693.89 Td (Helios MedTech AG \(HRB 249102 Munich\)) Tj ET
+BT /F2 8.2 Tf 0.200 0.255 0.333 rg 307.64 693.89 Td (Service Provider:) Tj ET
+BT /F1 8.2 Tf 0.059 0.090 0.165 rg 388.04 693.89 Td (VektorPulse Digital GmbH) Tj ET
+BT /F2 8.2 Tf 0.200 0.255 0.333 rg 58.00 675.89 Td (Total Contract Value:) Tj ET
+BT /F1 8.2 Tf 0.059 0.090 0.165 rg 156.00 675.89 Td (EUR 680,000 \(24-Month Term\)) Tj ET
+BT /F2 8.2 Tf 0.200 0.255 0.333 rg 307.64 675.89 Td (Payment Terms:) Tj ET
+BT /F1 8.2 Tf 0.059 0.090 0.165 rg 385.64 675.89 Td (Net-30 days from invoice receipt) Tj ET
+BT /F2 8.2 Tf 0.200 0.255 0.333 rg 58.00 657.89 Td (Executive Sponsor:) Tj ET
+BT /F1 8.2 Tf 0.059 0.090 0.165 rg 142.80 657.89 Td (Dr. Claudia Bergmann \(CFO\)) Tj ET
+BT /F2 8.2 Tf 0.200 0.255 0.333 rg 307.64 657.89 Td (Technical Lead:) Tj ET
+BT /F1 8.2 Tf 0.059 0.090 0.165 rg 385.64 657.89 Td (Principal Engineer Dr. Tobias Lindner) Tj ET
+q 0.008 0.518 0.780 rg 48.00 618.89 4.00 15.00 re f Q
+BT /F2 12.0 Tf 0.059 0.090 0.165 rg 58.00 621.89 Td (1. Scope of Engagement & Clinical Rollout) Tj ET
+q 0.70 w 0.886 0.910 0.941 RG 48.00 615.89 m 547.28 615.89 l S Q
+BT /F1 9.8 Tf 0.118 0.161 0.231 rg 48.00 601.89 Td (VektorPulse Digital GmbH is engaged by Helios MedTech AG to design, deploy, and operate the) Tj ET
+BT /F1 9.8 Tf 0.118 0.161 0.231 rg 48.00 587.97 Td (CloudFHIR Diagnostic Imaging Pipeline across 14 radiology clinics in Bavaria. Phase 1 production) Tj ET
+BT /F1 9.8 Tf 0.118 0.161 0.231 rg 48.00 574.06 Td (cutover is scheduled for 2026-12-18 and targets 1,400,000 anonymized MRI and CT studies annually.) Tj ET
+BT /F2 9.6 Tf 0.008 0.518 0.780 rg 50.00 555.14 Td (-) Tj ET
+BT /F1 9.6 Tf 0.118 0.161 0.231 rg 62.00 555.14 Td (Helios MedTech AG -> CONTRACT_VALUE -> EUR 680,000 across 24 months) Tj ET
+BT /F2 9.6 Tf 0.008 0.518 0.780 rg 50.00 539.89 Td (-) Tj ET
+BT /F1 9.6 Tf 0.118 0.161 0.231 rg 62.00 539.89 Td (dicom-ingest-service -> USES_DATABASE -> PostgreSQL 16 on port 5432 with AES-256 volume encryption) Tj ET
+BT /F2 9.6 Tf 0.008 0.518 0.780 rg 50.00 524.65 Td (-) Tj ET
+BT /F1 9.6 Tf 0.118 0.161 0.231 rg 62.00 524.65 Td (Helios MedTech AG -> SLA_AVAILABILITY_TARGET -> 99.95% monthly uptime across clinical gateways) Tj ET
+BT /F2 9.6 Tf 0.008 0.518 0.780 rg 50.00 509.40 Td (-) Tj ET
+BT /F1 9.6 Tf 0.118 0.161 0.231 rg 62.00 509.40 Td (Aggregate Liability Cap: Mutual commercial liability is capped at EUR 1,500,000 per contract year.) Tj ET
+q 0.008 0.518 0.780 rg 48.00 483.15 4.00 15.00 re f Q
+BT /F2 12.0 Tf 0.059 0.090 0.165 rg 58.00 486.15 Td (2. Commercial Schedule & Milestone Billing) Tj ET
+q 0.70 w 0.886 0.910 0.941 RG 48.00 480.15 m 547.28 480.15 l S Q
+q 0.059 0.090 0.165 rg 48.00 445.15 499.28 21.00 re f Q
+BT /F2 8.8 Tf 1.000 1.000 1.000 rg 54.00 451.65 Td (Deliverable Phase) Tj ET
+BT /F2 8.8 Tf 1.000 1.000 1.000 rg 283.67 451.65 Td (Target Completion) Tj ET
+BT /F2 8.8 Tf 1.000 1.000 1.000 rg 418.47 451.65 Td (Milestone Fee) Tj ET
+q 0.50 w 0.886 0.910 0.941 RG 48.00 424.95 m 547.28 424.95 l S Q
+BT /F2 8.8 Tf 0.118 0.161 0.231 rg 54.00 432.65 Td (Phase 1: Core FHIR & DICOM Gateway) Tj ET
+BT /F1 8.8 Tf 0.118 0.161 0.231 rg 283.67 432.65 Td (2026-11-30) Tj ET
+BT /F1 8.8 Tf 0.118 0.161 0.231 rg 418.47 432.65 Td (EUR 220,000) Tj ET
+q 0.973 0.980 0.988 rg 48.00 400.75 499.28 20.20 re f Q
+q 0.50 w 0.886 0.910 0.941 RG 48.00 400.75 m 547.28 400.75 l S Q
+BT /F2 8.8 Tf 0.118 0.161 0.231 rg 54.00 408.45 Td (Phase 2: 14-Clinic Bavarian Rollout) Tj ET
+BT /F1 8.8 Tf 0.118 0.161 0.231 rg 283.67 408.45 Td (2027-03-31) Tj ET
+BT /F1 8.8 Tf 0.118 0.161 0.231 rg 418.47 408.45 Td (EUR 260,000) Tj ET
+q 0.50 w 0.886 0.910 0.941 RG 48.00 376.55 m 547.28 376.55 l S Q
+BT /F2 8.8 Tf 0.118 0.161 0.231 rg 54.00 384.25 Td (Phase 3: Managed SOC2 & ISO 27001 Ops) Tj ET
+BT /F1 8.8 Tf 0.118 0.161 0.231 rg 283.67 384.25 Td (2027-09-30) Tj ET
+BT /F1 8.8 Tf 0.118 0.161 0.231 rg 418.47 384.25 Td (EUR 200,000) Tj ET
+q 0.973 0.980 0.988 rg 48.00 352.35 499.28 20.20 re f Q
+q 0.50 w 0.886 0.910 0.941 RG 48.00 352.35 m 547.28 352.35 l S Q
+BT /F2 8.8 Tf 0.118 0.161 0.231 rg 54.00 360.05 Td (Total Contract Value) Tj ET
+BT /F1 8.8 Tf 0.118 0.161 0.231 rg 283.67 360.05 Td (24-Month Commitment) Tj ET
+BT /F1 8.8 Tf 0.118 0.161 0.231 rg 418.47 360.05 Td (EUR 680,000) Tj ET
+q 0.008 0.518 0.780 rg 48.00 331.35 4.00 15.00 re f Q
+BT /F2 12.0 Tf 0.059 0.090 0.165 rg 58.00 334.35 Td (3. Invoicing & Confidential Treasury Instructions) Tj ET
+q 0.70 w 0.886 0.910 0.941 RG 48.00 328.35 m 547.28 328.35 l S Q
+q 0.996 0.953 0.780 rg 48.00 231.55 499.28 82.80 re f Q
+q 0.851 0.467 0.024 rg 48.00 231.55 4.00 82.80 re f Q
+BT /F2 9.6 Tf 0.059 0.090 0.165 rg 60.00 300.35 Td (SEPA Settlement & Billing Contact \(Strictly Confidential\)) Tj ET
+BT /F1 9.3 Tf 0.118 0.161 0.231 rg 60.00 286.35 Td (Helios MedTech AG invoices are payable on Net-30 terms via SEPA wire transfer to IBAN DE62 7002) Tj ET
+BT /F1 9.3 Tf 0.118 0.161 0.231 rg 60.00 273.15 Td (0270 0015 8842 09 \(HypoVereinsbank Munich\). Remittance notices must be sent to CFO Dr. Claudia) Tj ET
+BT /F1 9.3 Tf 0.118 0.161 0.231 rg 60.00 259.95 Td (Bergmann \(+49 89 44219830, c.bergmann@helios-medtech.de\). Purchase Order reference PO-HM-2026-7741) Tj ET
+BT /F1 9.3 Tf 0.118 0.161 0.231 rg 60.00 246.75 Td (is required on all monthly statements.) Tj ET
+q 0.008 0.518 0.780 rg 48.00 210.55 4.00 15.00 re f Q
+BT /F2 12.0 Tf 0.059 0.090 0.165 rg 58.00 213.55 Td (4. Regulatory & Data Protection Clauses \(GDPR Art. 28\)) Tj ET
+q 0.70 w 0.886 0.910 0.941 RG 48.00 207.55 m 547.28 207.55 l S Q
+BT /F1 9.8 Tf 0.118 0.161 0.231 rg 48.00 193.55 Td (All protected health information \(PHI\) and DICOM tags \(0010,0010 PatientName; 0010,0020 PatientID\)) Tj ET
+BT /F1 9.8 Tf 0.118 0.161 0.231 rg 48.00 179.63 Td (must undergo deterministic pseudonymization inside Helios MedTech AG's Munich sovereign VPC prior) Tj ET
+BT /F1 9.8 Tf 0.118 0.161 0.231 rg 48.00 165.72 Td (to inference. Sub-processors outside the European Economic Area are strictly prohibited.) Tj ET
+q 0.5 w 0.580 0.639 0.722 RG 48.00 42.00 m 547.28 42.00 l S Q
+BT /F1 7.8 Tf 0.400 0.455 0.545 rg 48.00 29.00 Td (VektorPulse Digital GmbH  |  Invalidenstra\337e 116, 10115 Berlin, Germany  |  VAT DE341908215) Tj ET
+BT /F2 7.8 Tf 0.400 0.455 0.545 rg 495.28 29.00 Td (Page 1 of 1) Tj ET
+endstream
+endobj
+xref
+0 9
+0000000000 65535 f 
+0000000015 00000 n 
+0000000064 00000 n 
+0000000121 00000 n 
+0000000218 00000 n 
+0000000320 00000 n 
+0000000425 00000 n 
+0000000520 00000 n 
+0000000682 00000 n 
+trailer
+<< /Size 9 /Root 1 0 R >>
+startxref
+7928
+%%EOF

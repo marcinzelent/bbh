@@ -1,0 +1,76 @@
+Subject: Re: Phase 1 Bavarian Radiology Pilot — Clinical UAT Sign-Off
+From: Dr. Sabine Keller <s.keller@helios-medtech.de>
+To: Tobias Lindner <t.lindner@vektorpulse.de>, pm-helios@vektorpulse.de
+Date: Tue, 24 Nov 2026 14:15:00 +0100
+Message-ID: <20261124141500.44210@helios-medtech.de>
+In-Reply-To: <20261123173000.11029@vektorpulse.de>
+References: <20261123173000.11029@vektorpulse.de>
+Sensitivity: INTERNAL
+X-VektorPulse-Classification: INTERNAL
+MIME-Version: 1.0
+Content-Type: multipart/mixed; boundary="===============5552992038184131604=="
+
+--===============5552992038184131604==
+Content-Type: multipart/alternative;
+ boundary="===============4912795495354790818=="
+
+--===============4912795495354790818==
+Content-Type: text/plain; charset="utf-8"
+Content-Transfer-Encoding: quoted-printable
+
+Hi Tobias and VektorPulse team,
+
+Following Friday's radiology board review, I am pleased to confirm formal UAT=
+ sign-off for Phase 1 of Project CloudFHIR. Radiologists reported zero slice-=
+ordering regressions and average study load times improved by 31%.
+
+I have attached the latest clinic readiness matrix (`pilot_site_readiness.csv=
+`) covering Munich, Augsburg, Regensburg, and Passau.
+
+Best regards,
+Dr. med. Sabine Keller
+VP Clinical Operations | Helios MedTech AG
+
+> On Mon, 23 Nov 2026 at 17:30, Tobias Lindner wrote:
+> Please confirm if we are cleared to invoice Milestone 1 upon UAT completion.
+
+--===============4912795495354790818==
+Content-Type: text/html; charset="utf-8"
+Content-Transfer-Encoding: quoted-printable
+MIME-Version: 1.0
+
+<!DOCTYPE html><html><body style=3D'background:#ffffff;padding:16px;'><div st=
+yle=3D'border-left:3px solid #2563eb;padding-left:12px;margin-bottom:14px;fon=
+t-family:Segoe UI,Arial,sans-serif;font-size:12px;color:#64748b;'>Classificat=
+ion: <strong>INTERNAL</strong></div><p style=3D'margin:0 0 10px 0;font-family=
+:Segoe UI,Arial,sans-serif;font-size:14px;color:#1e293b;'>Hi Tobias and Vekto=
+rPulse team,</p><p style=3D'margin:0 0 10px 0;font-family:Segoe UI,Arial,sans=
+-serif;font-size:14px;color:#1e293b;'>Following Friday&#x27;s radiology board=
+ review, I am pleased to confirm formal UAT sign-off for Phase 1 of Project C=
+loudFHIR. Radiologists reported zero slice-ordering regressions and average s=
+tudy load times improved by 31%.</p><p style=3D'margin:0 0 10px 0;font-family=
+:Segoe UI,Arial,sans-serif;font-size:14px;color:#1e293b;'>I have attached the=
+ latest clinic readiness matrix (`pilot_site_readiness.csv`) covering Munich,=
+ Augsburg, Regensburg, and Passau.</p><p style=3D'margin:0 0 10px 0;font-fami=
+ly:Segoe UI,Arial,sans-serif;font-size:14px;color:#1e293b;'>Best regards,<br/=
+>Dr. med. Sabine Keller<br/>VP Clinical Operations | Helios MedTech AG</p><p =
+style=3D'margin:0 0 10px 0;font-family:Segoe UI,Arial,sans-serif;font-size:14=
+px;color:#1e293b;'>&gt; On Mon, 23 Nov 2026 at 17:30, Tobias Lindner wrote:<b=
+r/>&gt; Please confirm if we are cleared to invoice Milestone 1 upon UAT comp=
+letion.</p></body></html>
+
+--===============4912795495354790818==--
+
+--===============5552992038184131604==
+Content-Type: text/csv
+Content-Transfer-Encoding: base64
+Content-Disposition: attachment; filename="pilot_site_readiness.csv"
+MIME-Version: 1.0
+
+Y2xpbmljX2NvZGUsY2l0eSxtb2RhbGl0aWVzX2Nvbm5lY3RlZCxkYWlseV9zdHVkaWVzLGN1dG92
+ZXJfc3RhdHVzCkhNLU1VQy0wMSxNdW5pY2ggU2Nod2FiaW5nLENUL01SSSw0MTAsTElWRQpITS1B
+VUctMDIsQXVnc2J1cmcgQ2VudHJhbCxNUkkvWFJheSwyODUsTElWRQpITS1SRUctMDMsUmVnZW5z
+YnVyZyBFYXN0LENULDE5MCxTQ0hFRFVMRURfMjAyNi0xMi0xMQpITS1QQVMtMDQsUGFzc2F1IERh
+bnViZSxNUkksMTQ1LFNDSEVEVUxFRF8yMDI2LTEyLTExCg==
+
+--===============5552992038184131604==--

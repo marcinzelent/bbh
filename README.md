@@ -144,6 +144,19 @@ python3 -m ai.agents.gemini_ua --interactive --model neon --standalone
 python3 -m ai.agents.gemini_ua "Which database port does analytics-service use?" --offline --standalone
 ```
 
+### 4. Multi-Format Corporate Dataset, Test Workbench & End-to-End RAG
+VaultGraph ships with a reproducible **25-file corporate mock portfolio** ([`data/mock_company/`](./data/mock_company/README.md)) representing **VektorPulse Digital GmbH** across 4 B2B client accounts (*Helios MedTech AG*, *Nordstern Bank AG*, *Baltic Freight Logistics GmbH*, *VerdePulse Energy SE*) and internal operations—covering `.pdf`, `.docx`, `.pptx`, `.xlsx`, `.eml` (with CSV attachments), `.csv`, `.json`, and `.md` across `PUBLIC`, `INTERNAL`, `CONFIDENTIAL`, and `SECRET` sandboxes:
+```bash
+# Regenerate all 25 mock client files (and optionally seed data/vault/ + data/kg_state.json)
+python3 data/mock_company/generate_mock_data.py --ingest
+
+# Launch the interactive KG & Guardian Test Workbench on http://127.0.0.1:8050
+python3 -m ai.test_app.app
+
+# Run the full 20-test automated regression suite (KG anti-bleed, multi-format RAG, Guardian, MCP & Gemini UA)
+python3 -m pytest -q
+```
+
 ---
 
 ## Repository Structure
@@ -152,6 +165,8 @@ python3 -m ai.agents.gemini_ua "Which database port does analytics-service use?"
 bbh/
 ├── README.md                # Project overview, Distil Labs benchmark results & quickstart
 ├── ARCHITECTURE.md          # Detailed system design, schemas, configs & API contracts
+├── data/
+│   └── mock_company/        # 25-file multi-client corporate dataset (.pdf, .docx, .pptx, .xlsx, .eml, .csv, .json, .md)
 ├── app/                     # GUI Application (Robin & Sam)
 │   ├── frontend/            # Sandbox manager, interactive KG view, live audit/approvals & offline playground
 │   └── backend/             # File vault (FS), SQLite metadata/audit DB, REST & SSE events
@@ -159,10 +174,11 @@ bbh/
 └── ai/                      # AI, Knowledge Graph, MCP & Distil Labs Guardian (Marcin & Constantin)
     ├── agents/              # External Gemini 4 (Carbon / Neon / Hydrogen) MCP Client Agent (`gemini_ua.py`)
     ├── api/                 # FastAPI service (:8001) implementing ingest, graph, query & approval endpoints
+    ├── test_app/            # Standalone interactive KG & Guardian Test Workbench (:8050)
     ├── mcp_server/          # MCP server (FastMCP + built-in stdio JSON-RPC) exposing list_workspaces & query_knowledge_graph
     ├── orchestrator/        # Deterministic scope filter -> retrieval -> Guardian -> audit/approval pipeline
-    ├── kg/                  # Offline parser, triple/entity extractor, MiniLM/hashed embeddings & anti-bleed store
-    ├── tests/               # End-to-end pytest suite covering KG anti-bleed, Guardian guardrails, auth & MCP
+    ├── kg/                  # Multi-format offline parser, triple/entity extractor, embeddings & contextual hybrid store
+    ├── tests/               # End-to-end pytest suite (multi-format RAG, KG anti-bleed, Guardian, Workbench & Gemini UA)
     └── guardian/            # Distil Labs dataset/, distil-runs/vaultgraph-guardian/ (log.md, coverage.md), client.py & tools/
 ```
 
