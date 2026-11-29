@@ -6,7 +6,7 @@ window.ContextFileLibrary = function ({
 }) {
   const ALL = ':all';
   const TRASH = ':trash';
-  const statusLabels = { queued: 'Processing', indexed: 'Indexed', stored: 'Stored only', failed: 'Needs review' };
+  const statusLabels = { queued: 'Processing', indexed: 'Indexed', stored: 'Stored locally', failed: 'Needs review' };
   const baseFolders = [{ id: ALL, name: 'Full context' }, { id: attachments.inbox, name: 'Inbox' }];
   const trashFolder = { id: TRASH, name: 'Trash' };
   const localContextLink = id => `#library/context/${encodeURIComponent(id)}`;
@@ -33,7 +33,7 @@ window.ContextFileLibrary = function ({
   const destination = () => model.folder === ALL || model.folder === TRASH ? attachments.inbox : model.folder;
   const mark = (name) => name.includes('.') ? name.split('.').at(-1).slice(0, 4).toUpperCase() : '';
   const fileType = file => ({ PDF: 'PDF document', DOCX: 'Word document', XLSX: 'Excel workbook', PPTX: 'PowerPoint presentation', MD: 'Markdown document' }[mark(file.name)] || (mark(file.name) ? `${mark(file.name)} file` : 'File'));
-  const glyph = (name, large = false) => `<span class="vault-file-glyph${large ? ' large' : ''}" aria-hidden="true">${icon('original', large ? 40 : 30)}<span>${e(mark(name))}</span></span>`;
+  const glyph = (name, large = false) => `<span class="vault-file-glyph${large ? ' large' : ''}" aria-hidden="true">${icon('original', large ? 36 : 26)}<span>${e(mark(name))}</span></span>`;
   const status = file => `<span class="vault-status ${e(file.status)}"><i></i>${statusLabels[file.status]}</span>`;
   const sensitivity = file => `<span class="vault-sensitivity">${e(attachments.levels[file.sensitivity])}</span>`;
   const count = number => `${number} ${number === 1 ? 'file' : 'files'}`;
@@ -117,12 +117,12 @@ window.ContextFileLibrary = function ({
       ...(model.folders || []).map(folder => ({ id: folder.id, title: folder.name, subtitle: count(activeCount(folder.id)), icon: 'folder', dropFolder: folder.id }))
     ];
     return `<section class="vault-context-band" aria-labelledby="vault-context-heading">
-      <h2 id="vault-context-heading" class="vault-section-heading">Context</h2>
+      <h2 id="vault-context-heading" class="vault-section-heading">Categories</h2>
       <div class="vault-categories" role="group" aria-label="Context categories">
         ${cards.map(card => {
           const isSelected = model.folder === card.id;
           return `<button type="button" class="vault-category-card${isSelected ? ' selected' : ''}" data-action="vault-folder" data-id="${e(card.id)}" data-drop-folder="${e(card.dropFolder)}" aria-pressed="${isSelected}">
-            <span class="vault-category-icon">${icon(card.icon, 21)}</span>
+            <span class="vault-category-icon">${icon(card.icon, 18)}</span>
             <span class="vault-category-copy"><strong>${e(card.title)}</strong><small>${e(card.subtitle)}</small></span>
           </button>`;
         }).join('')}
@@ -149,19 +149,18 @@ window.ContextFileLibrary = function ({
       <div class="vault-category-meta">
         <h2 id="vault-folder-heading">${e(title)}</h2>
         ${contextDoc ? `
-          <a class="vault-doc-link" href="${contextDoc.href}">${icon('file', 16)}<span>${e(contextDoc.name)}</span></a>
-          <a class="vault-open-context" href="${contextDoc.href}">${icon('external', 15)}<span>Open context</span></a>
+          <a class="vault-doc-link" href="${contextDoc.href}">${icon('file', 15)}<span>${e(contextDoc.name)}</span></a>
+          <a class="vault-open-context" href="${contextDoc.href}">${icon('external', 14)}<span>Open context</span></a>
           <span class="vault-bar-sep" aria-hidden="true"></span>
         ` : ''}
         <span class="vault-summary">${e(summaryLabel)}</span>
       </div>
       <div class="vault-system-nav" aria-label="System folders">
         <button type="button" class="vault-system-btn${isInbox ? ' selected' : ''}" data-action="vault-folder" data-id="${e(attachments.inbox)}" data-drop-folder="${e(attachments.inbox)}" aria-pressed="${isInbox}">
-          ${icon('inbox', 17)}<span>Inbox (${inboxTotal})</span>
+          ${icon('inbox', 16)}<span>Inbox (${inboxTotal})</span>
         </button>
-        <span class="vault-bar-sep" aria-hidden="true"></span>
         <button type="button" class="vault-system-btn${isTrash ? ' selected' : ''}" data-action="vault-folder" data-id="${TRASH}" aria-pressed="${isTrash}">
-          ${icon('trash', 17)}<span>Trash</span>
+          ${icon('trash', 16)}<span>Trash</span>
         </button>
       </div>
     </div>`;
@@ -174,30 +173,41 @@ window.ContextFileLibrary = function ({
       <td><input type="checkbox" data-vault-check="${e(file.id)}" aria-label="Select ${e(file.name)}"${model.checked.has(file.id) ? ' checked' : ''}></td>
       <td><button type="button" class="vault-file-name" data-action="vault-select" data-id="${e(file.id)}" aria-pressed="${file.id === model.selected}" title="${e(file.name)}">${glyph(file.name)}<span>${e(file.name)}</span></button></td>
       <td>${fileSize(file.size)}</td><td>${sensitivity(file)}</td><td>${status(file)}</td>
-      <td>${writable() ? `<details class="vault-row-menu"><summary aria-label="Actions for ${e(file.name)}">${icon('more', 18)}</summary><div>${(file.trashed ? [['restore', 'Restore', 'restore']] : [['copy', 'Copy', 'copy'], ['move', 'Move', 'forward'], ['rename', 'Rename', 'edit'], ['trash', 'Move to Trash', 'trash']])
+      <td>${writable() ? `<details class="vault-row-menu"><summary aria-label="Actions for ${e(file.name)}">${icon('more', 16)}</summary><div>${(file.trashed ? [['restore', 'Restore', 'restore']] : [['copy', 'Copy', 'copy'], ['move', 'Move', 'forward'], ['rename', 'Rename', 'edit'], ['trash', 'Move to Trash', 'trash']])
         .map(([action, label, itemIcon]) => button(`vault-${action}`, label, itemIcon, 'vault-tool', `data-id="${e(file.id)}"`)).join('')}</div></details>` : ''}</td>
     </tr>`).join('');
     const empty = model.error ? `${e(model.error)} ${button('vault-reload', 'Retry', 'restore', 'vault-tool')}`
-      : !model.files ? 'Loading files…' : model.query.trim() ? 'No matching files.' : model.folder === TRASH ? 'Trash is empty.' : 'No files in this category yet.';
+      : !model.files ? 'Loading files…' : model.query.trim() ? 'No matching files.' : model.folder === TRASH ? 'Trash is empty.' : 'No source files in this category yet.';
     return `<table class="vault-table"><thead><tr>
       <th scope="col"><input type="checkbox" id="vault-check-all" aria-label="Select all visible files"${allChecked ? ' checked' : ''}${!items.length ? ' disabled' : ''}></th>
-      <th scope="col" aria-sort="${model.direction === 1 ? 'ascending' : 'descending'}">${button('vault-sort', `Name ${icon(model.direction === 1 ? 'up-arrow' : 'down-arrow', 14)}`, '', 'vault-sort')}</th>
+      <th scope="col" aria-sort="${model.direction === 1 ? 'ascending' : 'descending'}">${button('vault-sort', `Name ${icon(model.direction === 1 ? 'up-arrow' : 'down-arrow', 13)}`, '', 'vault-sort')}</th>
       <th scope="col">Size</th><th scope="col">Sensitivity</th><th scope="col">Status</th><th scope="col"><span class="sr-only">Actions</span></th>
     </tr></thead><tbody>${rows || `<tr><td colspan="6" class="vault-no-files">${empty}</td></tr>`}</tbody></table>`;
   }
 
   function toolbar() {
-    const total = checked().length || Number(Boolean(selected()));
-    const tools = model.folder === TRASH ? [['restore', 'Restore', 'restore', total > 0]] : [
-      ['folder-new', 'New folder', 'folder-plus', true], ['copy', 'Copy', 'copy', total > 0],
-      ['move', 'Move', 'forward', total > 0], ['rename', 'Rename', 'edit', total === 1], ['trash', 'Delete', 'trash', total > 0]
-    ];
-    return writable() ? tools.map(([action, label, itemIcon, enabled]) => button(`vault-${action}`, label, itemIcon, 'vault-tool', enabled ? '' : 'disabled')).join('') : '';
+    if (!writable()) return '';
+    const bulkCount = checked().length;
+    if (model.folder === TRASH) {
+      const total = bulkCount || Number(Boolean(selected()));
+      return total > 0 ? button('vault-restore', 'Restore', 'restore', 'vault-tool') : '';
+    }
+    if (bulkCount > 0) {
+      const tools = [
+        ['copy', 'Copy', 'copy', true],
+        ['move', 'Move', 'forward', true],
+        ...(bulkCount === 1 ? [['rename', 'Rename', 'edit', true]] : []),
+        ['trash', 'Delete', 'trash', true]
+      ];
+      return `<span class="vault-summary">${count(bulkCount)} selected</span>` +
+        tools.map(([action, label, itemIcon]) => button(`vault-${action}`, label, itemIcon, 'vault-tool')).join('');
+    }
+    return button('vault-folder-new', 'New folder', 'folder-plus', 'vault-tool');
   }
 
   function inspector() {
     const file = selected();
-    if (!file) return `<div class="vault-inspector-empty">${icon('file', 26)}<p>Select a file to see its preview and details.</p></div>`;
+    if (!file) return `<div class="vault-inspector-empty">${icon('file', 22)}<p>Select a file to inspect its source and permissions.</p></div>`;
     const location = file.trashed ? TRASH : effectiveFolder(file.folder);
     const categoryDoc = !file.trashed ? docs().find(doc => doc.id === location) : null;
     const localExtract = file.hasContext && !file.trashed;
@@ -221,7 +231,7 @@ window.ContextFileLibrary = function ({
       </div>
       <div class="vault-inspector-actions">
         <a class="vault-primary vault-open-original" id="vault-original" aria-disabled="true">${icon('external', 16)}<span>Open original</span></a>
-        ${button('vault-folder', 'Show in folder', 'folder', 'vault-tool vault-show-folder', `data-id="${e(location)}" data-file="${e(file.id)}"`)}
+        ${location !== model.folder ? button('vault-folder', 'Show in folder', 'folder', 'vault-secondary vault-show-folder', `data-id="${e(location)}" data-file="${e(file.id)}"`) : ''}
       </div>
       <dl class="vault-details">
         <div><dt>Location</dt><span class="vault-detail-sep" aria-hidden="true">·</span><dd>${locationLabel}</dd></div>
@@ -231,25 +241,26 @@ window.ContextFileLibrary = function ({
       </dl>
       ${details ? `<div class="vault-inspector-note"><p>${e(details)}</p>${!file.trashed && writable() ? button('vault-retry', 'Retry indexing', 'restore', 'vault-tool', `data-id="${e(file.id)}"`) : ''}</div>` : ''}
       <label class="vault-access">
-        ${icon('ai-brain', 18)}
+        ${icon('shield', 16)}
         <span class="vault-access-prefix">AI access <span aria-hidden="true">·</span></span>
         <select id="vault-access" aria-label="AI access"${writable() && !file.trashed ? '' : ' disabled'}>
           <option value="local"${file.access === 'local' ? ' selected' : ''}>Local only</option>
-          <option value="off"${file.access === 'off' ? ' selected' : ''}>No AI access</option>
+          <option value="off"${file.access === 'off' ? ' selected' : ''}>Blocked</option>
         </select>
         ${icon('down', 14)}
       </label>`;
   }
 
   function explorer() {
+    const showDropzone = writable() && model.folder !== TRASH && !currentFiles().length;
     return `${categories()}${categoryBar()}<div class="vault">
       <section class="vault-explorer" aria-labelledby="vault-folder-heading">
         <div class="vault-toolbar"><div class="vault-tools">${toolbar()}</div>
           <label class="vault-search">${icon('search', 16)}<input id="vault-search" type="search" placeholder="Search files..." aria-label="Search files" autocomplete="off" value="${e(model.query)}"></label>
         </div>
-        ${writable() && model.folder !== TRASH ? button('vault-add', 'Drop files here to save locally', 'upload-cloud', 'vault-drop') : ''}
+        ${showDropzone ? button('vault-add', 'Drop files here to store locally', 'upload-cloud', 'vault-drop') : ''}
         <div class="vault-table-wrap">${table()}</div>
-        <p class="vault-footer">${icon('info', 16)} Original files stay on this device.</p>
+        <p class="vault-footer">${icon('lock', 14)} Original files stay on this device.</p>
       </section>
       <aside class="vault-inspector" aria-label="File inspector">${inspector()}</aside>
     </div>`;
@@ -359,11 +370,10 @@ window.ContextFileLibrary = function ({
     operation = { view: model, entries, action };
     const fields = nameField ? `<label>${action === 'folder-new' ? 'Folder name' : 'File name'}<input name="name" required maxlength="255" value="${action === 'rename' ? e(entries[0].name) : ''}" autofocus></label>`
       : move ? `<label>Destination<select name="folder" autofocus>${options(folders.map(folder => [folder.id, folder.name]), destination())}</select></label>`
-        : `<p>${action === 'trash' ? 'Linked context will be excluded from retrieval immediately.' : 'Files will return to their original folders.'}</p>`;
+        : `<p class="dialog-intro">${action === 'trash' ? 'Linked context will be excluded from retrieval immediately.' : 'Files will return to their original folders.'}</p>`;
     const submitLabel = { 'folder-new': 'Create folder', copy: 'Copy', move: 'Move', rename: 'Rename', trash: 'Move to Trash', restore: 'Restore' }[action];
     modal('vault-operation', operationLabels[action], entries.length ? entries.map(entry => e(entry.name)).join(', ') : '', `<form id="vault-operation" class="form">${fields}<p class="form-error" role="alert" hidden></p></form>`,
       `${button('close', 'Cancel', '', 'vault-secondary')}<button type="submit" class="vault-primary" form="vault-operation">${submitLabel}</button>`);
-    document.getElementById('dialog').classList.add('vault-dialog');
   }
 
   async function submit(form) {

@@ -50,7 +50,7 @@ jobs:
           curl -fsS http://127.0.0.1:8080/healthz | grep -qx "ok"
           curl -fsSI http://127.0.0.1:8080/ | grep -qi "^content-security-policy:"
           curl -fsSI http://127.0.0.1:8080/ | grep -qi "^x-content-type-options: nosniff"
-          curl -fsS http://127.0.0.1:8080/ | grep -q "<title>Context Control</title>"
+          curl -fsS http://127.0.0.1:8080/ | grep -Eq "<title>(Vaultr|Context Control)</title>"
           curl -fsS http://127.0.0.1:8080/app.js >/dev/null
           curl -fsS http://127.0.0.1:8080/styles.css >/dev/null
 
@@ -159,7 +159,7 @@ jobs:
           COMMIT_SHA: ${{ github.sha }}
         run: |
           curl -fsSI "${SERVICE_URL}/" | grep -qi "^content-security-policy:"
-          curl -fsS "${SERVICE_URL}/" | grep -q "<title>Context Control</title>"
+          curl -fsS "${SERVICE_URL}/" | grep -Eq "<title>(Vaultr|Context Control)</title>"
           curl -fsS "${SERVICE_URL}/app.js" >/dev/null
           {
             echo "### Context Control Deployed to Cloud Run"

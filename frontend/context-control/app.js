@@ -16,98 +16,98 @@
   let historyKey = gateway ? '' : 'demo';
   let history = chats.load(historyKey, gateway ? [] : demo.chat);
   const $ = (selector, root = document) => root.querySelector(selector);
+  const shell = $('#shell');
+  const sidebarEl = $('#sidebar');
   const main = $('#main');
   const dialog = $('#dialog');
   const toastNode = $('#toast');
+
   const ui = {
-    page: 'home', menuOpen: false, homeThreads: new Map(), sensitivity: 'all', sort: 'workspace',
+    page: 'welcome', menuOpen: false, homeThreads: new Map(), sensitivity: 'all', sort: 'workspace',
     dateRange: '7', auditStatus: 'all', auditAgent: 'all', auditActor: 'all', chatDraft: '', chatSource: '', busy: false,
     document: null, modal: '', voice: null, voicePending: false, fileId: '', file: null, fileError: '', fileView: 'preview',
     evidence: null, editMode: false, proposals: new Map(), chatAttachments: [], folderId: '', folder: null, upload: null,
-    libraryContext: '', workspaceError: '', checked: '', reading: false, writing: false, resourceRequest: 0
+    libraryContext: '', workspaceError: '', checked: '', reading: false, writing: false, resourceRequest: 0, transitioning: false
   };
-  const pages = { file: 'File', folder: 'Folder', home: 'Home', library: 'Context library', history: 'Chat history', dashboard: 'Dashboard', connections: 'Connections' };
+
+  const pages = {
+    welcome: 'Welcome',
+    home: 'Chat',
+    library: 'Context',
+    history: 'History',
+    dashboard: 'Privacy',
+    connections: 'Connections',
+    file: 'Context file',
+    folder: 'Folder'
+  };
+
   const levelLabels = { low: 'Low', medium: 'Medium', high: 'High' };
-  const statusLabels = { allowed: 'Approved', pending: 'Awaiting approval', blocked: 'Blocked', approved: 'Manually approved', rejected: 'Rejected' };
-  const iconPaths = {
-    home: '<path d="m3 11 9-8 9 8m-16-1.5V20h5v-5h4v5h5V9.5"/>',
-    back: '<path d="m12 6-6 6 6 6M6 12h13"/>',
-    logo: '<path d="m12 2.8 9 5.2-9 5.2L3 8l9-5.2Z"/><path d="m3 12 9 5.2 9-5.2M3 16l9 5.2 9-5.2"/>',
-    layers: '<path d="m12 3 9 5-9 5-9-5 9-5ZM3 12l9 5 9-5M3 16l9 5 9-5"/>',
-    library: '<rect x="4" y="4" width="16" height="16" rx="3"/><path d="M9 4v16m4-11h4m-4 4h4"/>',
-    chat: '<path d="M7 18 4 20v-4a4 4 0 0 1-1-2.7V8a4 4 0 0 1 4-4h10a4 4 0 0 1 4 4v6a4 4 0 0 1-4 4H7Z"/><path d="M8 10.8h.01m4-.0h.01m4-.0h.01" stroke-width="2.8"/>',
-    'chat-bubble': '<path d="M20 11.5a7.5 7.5 0 0 1-11.2 6.5L4 19l1.2-4.2A7.5 7.5 0 1 1 20 11.5Z"/>',
-    dashboard: '<rect x="3" y="3" width="7" height="7" rx="1.2"/><rect x="14" y="3" width="7" height="7" rx="1.2"/><rect x="14" y="14" width="7" height="7" rx="1.2"/><rect x="3" y="14" width="7" height="7" rx="1.2"/>',
-    bars: '<rect x="4" y="13" width="3.5" height="7" rx="1"/><rect x="10.25" y="9" width="3.5" height="11" rx="1"/><rect x="16.5" y="4" width="3.5" height="16" rx="1"/>',
-    inbox: '<path d="M4 13h4l1.6 2.5h4.8L16 13h4"/><path d="M5.4 5.8A2 2 0 0 1 7.2 4.5h9.6a2 2 0 0 1 1.8 1.3L21 13v5a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-5l2.4-7.2Z"/>',
-    'ai-brain': '<path d="M9.5 4a3.5 3.5 0 0 0-3.4 4.3A3.5 3.5 0 0 0 4.5 11.5a3.5 3.5 0 0 0 1.8 3.1A3.3 3.3 0 0 0 9.5 19h1V4h-1Z"/><path d="M14.5 4a3.5 3.5 0 0 1 3.4 4.3 3.5 3.5 0 0 1 1.6 3.2 3.5 3.5 0 0 1-1.8 3.1A3.3 3.3 0 0 1 14.5 19h-1V4h1Z"/>',
-    plug: '<path d="M9 3v5m6-5v5M6 8h12v3a6 6 0 0 1-6 6v4m0-4a6 6 0 0 1-6-6V8Z"/>',
-    shield: '<path d="M12 22s7.5-3.8 7.5-10V5L12 2 4.5 5v7c0 6.2 7.5 10 7.5 10Z"/><path d="m9 12 2 2 4-4"/>',
-    lock: '<rect x="5" y="10" width="14" height="11" rx="2"/><path d="M8 10V7a4 4 0 0 1 8 0v3m-4 5v2"/>',
-    search: '<circle cx="10.5" cy="10.5" r="6.5"/><path d="m16 16 4 4"/>',
-    bell: '<path d="M17.5 8.5a5.5 5.5 0 0 0-11 0c0 6.2-2.5 6-2.5 7.5h16c0-1.5-2.5-1.3-2.5-7.5ZM10 20h4"/>',
-    plus: '<path d="M12 5v14M5 12h14"/>',
-    file: '<path d="M14 3H7a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V8l-5-5Z"/><path d="M14 3v5h5M8 12h8m-8 4h6"/>',
-    folder: '<path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v9a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2Z"/>',
-    original: '<path d="M4.5 1.5H14L20.5 8v14.5h-16ZM14 1.5V8h6.5"/>',
-    trash: '<path d="M3 6h18m-16 0 1 15h12l1-15M9 6V3h6v3m-5 4v7m4-7v7"/>',
-    restore: '<path d="M3 5v6h6M3 11a9 9 0 1 1 2 7"/>',
-    forward: '<path d="M4 12h16m-6-6 6 6-6 6"/>',
-    'up-arrow': '<path d="M12 19V5m-5 5 5-5 5 5"/>',
-    'down-arrow': '<path d="M12 5v14m-5-5 5 5 5-5"/>',
-    'folder-plus': '<path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v9a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2Zm9 3v7m-3.5-3.5h7"/>',
-    'upload-cloud': '<path d="M7 17H6a4 4 0 0 1-.5-8 6.7 6.7 0 0 1 13 1 3.5 3.5 0 0 1-.5 7h-1m-9 0 4-4 4 4m-4-4v8"/>',
-    more: '<circle cx="5" cy="12" r="1"/><circle cx="12" cy="12" r="1"/><circle cx="19" cy="12" r="1"/>',
-    external: '<path d="M13 4h7v7m-9 2 9-9m-1 10v6H4V5h6"/>',
-    attachment: '<path d="m8 13 6-6a2.5 2.5 0 0 1 3.5 3.5l-8 8a4 4 0 0 1-5.7-5.7l8.2-8.2a5.5 5.5 0 0 1 7.8 7.8l-8 8"/>',
-    copy: '<rect x="8" y="8" width="12" height="12" rx="2"/><path d="M16 8V6a2 2 0 0 0-2-2H6a2 2 0 0 0-2 2v8a2 2 0 0 0 2 2h2"/>',
-    chevron: '<path d="m9 6 6 6-6 6"/>',
-    down: '<path d="m6 9 6 6 6-6"/>',
-    sort: '<path d="m8 6 4-4 4 4m-4-4v8m-4 8 4 4 4-4m-4 4v-8"/>',
-    list: '<path d="M8 6h12M8 12h12M8 18h12M4 6h.01M4 12h.01M4 18h.01"/>',
-    clock: '<circle cx="12" cy="12" r="8.5"/><path d="M12 7.5V12l3 2"/>',
-    briefcase: '<rect x="3" y="7" width="18" height="13" rx="2"/><path d="M8 7V5a1 1 0 0 1 1-1h6a1 1 0 0 1 1 1v2M3 12a26 26 0 0 0 18 0m-9 1.5v2"/>',
-    cube: '<path d="M12 3 3.5 7.5v9l8.5 4.5 8.5-4.5v-9L12 3Zm0 9L3.5 7.5M12 12l8.5-4.5M12 12v9M8 5.1l8.4 4.5"/>',
-    trend: '<path d="m3 17 6-6 4 4 7-8m-5 0h5v5"/>',
-    users: '<circle cx="9" cy="8" r="3"/><path d="M3 20v-2a4 4 0 0 1 4-4h4a4 4 0 0 1 4 4v2m2-15a3 3 0 0 1 0 6m1 3a4 4 0 0 1 3 4v2"/>',
-    palette: '<path d="M12 3a9 9 0 0 0 0 18h1a2 2 0 0 0 1.3-3.5 1.2 1.2 0 0 1 .8-2.1H17a4 4 0 0 0 4-4c0-4.6-4.2-8.4-9-8.4Z"/><path d="M7.8 9.5h.01m3.2-2.1h.01m4 1h.01M6.7 13.7h.01" stroke-width="2.6"/>',
-    workflow: '<rect x="3" y="3" width="6" height="6" rx="1"/><rect x="15" y="15" width="6" height="6" rx="1"/><path d="M9 6h6a3 3 0 0 1 3 3v6M6 9v6a3 3 0 0 0 3 3h6"/>',
-    sparkles: '<path d="M10 3.5 12 9l5.5 2-5.5 2-2 5.5L8 13l-5.5-2L8 9l2-5.5Z"/><path d="M18.5 3v5m-2.5-2.5h5m-1.5 10v5m-2.5-2.5h5"/>',
-    close: '<path d="m6 6 12 12M18 6 6 18"/>',
-    edit: '<path d="m14 5 5 5M5 19l4-.8L20 7.4a2 2 0 0 0-2.8-2.8L6 15l-1 4Zm7 1h8"/>',
-    download: '<path d="M12 3v12m-4-4 4 4 4-4M5 16v4h14v-4"/>',
-    upload: '<path d="M12 16V4m-4 4 4-4 4 4M5 16v4h14v-4"/>',
-    micro: '<rect x="9" y="3" width="6" height="12" rx="3"/><path d="M5 11v1a7 7 0 0 0 14 0v-1m-7 8v3m-3 0h6"/>',
-    send: '<path d="m6 14 6-6 6 6m-6-6v11"/>',
-    square: '<rect x="6" y="6" width="12" height="12" rx="2"/>',
-    menu: '<path d="M4 6h16M4 12h16M4 18h16"/>',
-    check: '<path d="m5 12 4 4L19 6"/>',
-    settings: '<circle cx="12" cy="12" r="3"/><path d="m9 3-.8 2.3-2 .9-2.3-.7-2 3.6 1.7 1.6v2.6L2 15l2 3.6 2.3-.7 2 .9.7 2.2h4l.8-2.2 2-.9 2.3.7 2-3.6-1.7-1.7v-2.6L20 9.1l-2-3.6-2.3.7-2-.9L13 3H9Z" transform="translate(1)"/>',
-    pulse: '<path d="M2 12h5l3-7 4 14 3-7h5"/>',
-    filter: '<path d="M4 7h16M7 12h10m-7 5h4"/>',
-    calendar: '<rect x="4" y="6" width="16" height="15" rx="2"/><path d="M8 3v6m8-6v6M4 11h16"/>',
-    link: '<path d="m10 13 4-4m-6 6-1 1a3.5 3.5 0 1 1-5-5l4-4a3.5 3.5 0 0 1 5 0m2 10a3.5 3.5 0 0 0 5 0l4-4a3.5 3.5 0 0 0-5-5l-1 1" transform="translate(0 -1)"/>',
-    info: '<circle cx="12" cy="12" r="9"/><path d="M12 11v5m0-8h.01"/>',
-    eye: '<path d="M2 12s3.5-6 10-6 10 6 10 6-3.5 6-10 6-10-6-10-6Z"/><circle cx="12" cy="12" r="2.5"/>',
-    building: '<path d="M4 21V7l8-4 8 4v14M2 21h20M9 10h.01m6 0h.01M9 14h.01m6 0h.01M10 21v-3h4v3"/>'
+  const statusLabels = {
+    allowed: 'Shared',
+    approved: 'Shared',
+    pending: 'Needs approval',
+    rejected: 'Kept local',
+    blocked: 'Blocked'
   };
-  const icon = (name, size = 18) => `<svg width="${size}" height="${size}" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${iconPaths[name] || iconPaths.file}</svg>`;
+
+  // Unified Lucide 24x24 monochrome outline icon set (1.5px stroke)
+  const iconPaths = {
+    chat: '<path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/>',
+    layers: '<path d="m12.83 2.18a2 2 0 0 0-1.66 0L2.6 6.08a1 1 0 0 0 0 1.83l8.58 3.91a2 2 0 0 0 1.66 0l8.58-3.9a1 1 0 0 0 0-1.83Z"/><path d="m22 17.65-9.17 4.16a2 2 0 0 1-1.66 0L2 17.65"/><path d="m22 12.65-9.17 4.16a2 2 0 0 1-1.66 0L2 12.65"/>',
+    folder: '<path d="M20 20a2 2 0 0 0 2-2V8a2 2 0 0 0-2-2h-7.9a2 2 0 0 1-1.69-.9L9.6 3.9A2 2 0 0 0 7.93 3H4a2 2 0 0 0-2 2v13a2 2 0 0 0 2 2Z"/>',
+    'folder-plus': '<path d="M12 10v6"/><path d="M9 13h6"/><path d="M20 20a2 2 0 0 0 2-2V8a2 2 0 0 0-2-2h-7.9a2 2 0 0 1-1.69-.9L9.6 3.9A2 2 0 0 0 7.93 3H4a2 2 0 0 0-2 2v13a2 2 0 0 0 2 2Z"/>',
+    clock: '<circle cx="12" cy="12" r="10"/><polyline points="12 6 12 12 16 14"/>',
+    shield: '<path d="M20 13c0 5-3.5 7.5-7.66 8.95a1 1 0 0 1-.67-.01C7.5 20.5 4 18 4 13V6a1 1 0 0 1 1-1c2 0 4.5-1.2 6.24-2.72a1.17 1.17 0 0 1 1.52 0C14.51 3.81 17 5 19 5a1 1 0 0 1 1 1z"/>',
+    link: '<path d="M9 17H7A5 5 0 0 1 7 7h2"/><path d="M15 7h2a5 5 0 1 1 0 10h-2"/><line x1="8" x2="16" y1="12" y2="12"/>',
+    plug: '<path d="M12 22v-5"/><path d="M9 8V2"/><path d="M15 8V2"/><path d="M18 8v5a4 4 0 0 1-4 4h-4a4 4 0 0 1-4-4V8Z"/>',
+    settings: '<line x1="21" x2="14" y1="4" y2="4"/><line x1="10" x2="3" y1="4" y2="4"/><line x1="21" x2="12" y1="12" y2="12"/><line x1="8" x2="3" y1="12" y2="12"/><line x1="21" x2="16" y1="20" y2="20"/><line x1="12" x2="3" y1="20" y2="20"/><line x1="14" x2="14" y1="2" y2="6"/><line x1="8" x2="8" y1="10" y2="14"/><line x1="16" x2="16" y1="18" y2="22"/>',
+    search: '<circle cx="11" cy="11" r="8"/><path d="m21 21-4.3-4.3"/>',
+    plus: '<path d="M5 12h14"/><path d="M12 5v14"/>',
+    close: '<path d="M18 6 6 18"/><path d="m6 6 12 12"/>',
+    menu: '<line x1="4" x2="20" y1="6" y2="6"/><line x1="4" x2="20" y1="12" y2="12"/><line x1="4" x2="20" y1="18" y2="18"/>',
+    more: '<circle cx="12" cy="12" r="1"/><circle cx="19" cy="12" r="1"/><circle cx="5" cy="12" r="1"/>',
+    check: '<path d="M20 6 9 17l-5-5"/>',
+    chevron: '<path d="m9 18 6-6-6-6"/>',
+    down: '<path d="m6 9 6 6 6-6"/>',
+    back: '<path d="m12 19-7-7 7-7"/><path d="M19 12H5"/>',
+    forward: '<path d="M5 12h14"/><path d="m12 5 7 7-7 7"/>',
+    'up-arrow': '<path d="m5 12 7-7 7 7"/><path d="M12 19V5"/>',
+    'down-arrow': '<path d="M12 5v14"/><path d="m19 12-7 7-7-7"/>',
+    send: '<path d="m5 12 7-7 7 7"/><path d="M12 19V5"/>',
+    attachment: '<path d="m21.44 11.05-9.19 9.19a6 6 0 0 1-8.49-8.49l8.57-8.57A4 4 0 1 1 18 8.84l-8.59 8.57a2 2 0 0 1-2.83-2.83l8.49-8.48"/>',
+    micro: '<path d="M12 2a3 3 0 0 0-3 3v7a3 3 0 0 0 6 0V5a3 3 0 0 0-3-3Z"/><path d="M19 10v2a7 7 0 0 1-14 0v-2"/><line x1="12" x2="12" y1="19" y2="22"/>',
+    square: '<rect width="12" height="12" x="6" y="6" rx="2"/>',
+    copy: '<rect width="14" height="14" x="8" y="8" rx="2" ry="2"/><path d="M4 16c-1.1 0-2-.9-2-2V4c0-1.1.9-2 2-2h10c1.1 0 2 .9 2 2"/>',
+    edit: '<path d="M12 20h9"/><path d="M16.376 3.622a1 1 0 0 1 3.002 3.002L7.368 18.635a2 2 0 0 1-.855.506l-2.872.838a.5.5 0 0 1-.62-.62l.838-2.872a2 2 0 0 1 .506-.854z"/>',
+    trash: '<path d="M3 6h18"/><path d="M19 6v14c0 1-1 2-2 2H7c-1 0-2-1-2-2V6"/><path d="M8 6V4c0-1 1-2 2-2h4c1 0 2 1 2 2v2"/>',
+    restore: '<path d="M3 12a9 9 0 1 0 9-9 9.75 9.75 0 0 0-6.74 2.74L3 8"/><path d="M3 3v5h5"/>',
+    upload: '<path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="17 8 12 3 7 8"/><line x1="12" x2="12" y1="3" y2="15"/>',
+    'upload-cloud': '<path d="M4 14.899A7 7 0 1 1 15.71 8h1.79a4.5 4.5 0 0 1 2.5 8.242"/><path d="M12 12v9"/><path d="m16 16-4-4-4 4"/>',
+    download: '<path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" x2="12" y1="15" y2="3"/>',
+    external: '<path d="M7 7h10v10"/><path d="M7 17 17 7"/>',
+    file: '<path d="M15 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V7Z"/><path d="M14 2v4a2 2 0 0 0 2 2h4"/><path d="M10 9H8"/><path d="M16 13H8"/><path d="M16 17H8"/>',
+    original: '<path d="M15 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V7Z"/><path d="M14 2v4a2 2 0 0 0 2 2h4"/>',
+    inbox: '<polyline points="22 12 16 12 14 15 10 15 8 12 2 12"/><path d="M5.45 5.11 2 12v6a2 2 0 0 0 2 2h16a2 2 0 0 0 2-2v-6l-3.45-6.89A2 2 0 0 0 16.76 4H7.24a2 2 0 0 0-1.79 1.11z"/>',
+    lock: '<rect width="18" height="11" x="3" y="11" rx="2" ry="2"/><path d="M7 11V7a5 5 0 0 1 10 0v4"/>',
+    info: '<circle cx="12" cy="12" r="10"/><path d="M12 16v-4"/><path d="M12 8h.01"/>',
+    sparkles: '<path d="M9.937 15.5A2 2 0 0 0 8.5 14.063l-6.135-1.582a.5.5 0 0 1 0-.962L8.5 9.936A2 2 0 0 0 9.937 8.5l1.582-6.135a.5.5 0 0 1 .963 0L14.063 8.5A2 2 0 0 0 15.5 9.937l6.135 1.581a.5.5 0 0 1 0 .964L15.5 14.063a2 2 0 0 0-1.437 1.437l-1.582 6.135a.5.5 0 0 1-.963 0z"/>',
+    pulse: '<path d="M22 12h-2.48a2 2 0 0 0-1.93 1.46l-2.35 8.36a.25.25 0 0 1-.48 0L9.24 2.18a.25.25 0 0 0-.48 0l-2.35 8.36A2 2 0 0 1 4.49 12H2"/>',
+    filter: '<polygon points="22 3 2 3 10 12.46 10 19 14 21 14 12.46 22 3"/>',
+    calendar: '<path d="M8 2v4"/><path d="M16 2v4"/><rect width="18" height="18" x="3" y="4" rx="2"/><path d="M3 10h18"/>',
+    list: '<line x1="8" x2="21" y1="6" y2="6"/><line x1="8" x2="21" y1="12" y2="12"/><line x1="8" x2="21" y1="18" y2="18"/><line x1="3" x2="3.01" y1="6" y2="6"/><line x1="3" x2="3.01" y1="12" y2="12"/><line x1="3" x2="3.01" y1="18" y2="18"/>',
+    eye: '<path d="M2.062 12.348a1 1 0 0 1 0-.696 10.75 10.75 0 0 1 19.876 0 1 1 0 0 1 0 .696 10.75 10.75 0 0 1-19.876 0"/><circle cx="12" cy="12" r="3"/>'
+  };
+
+  const icon = (name, size = 18) => `<svg width="${size}" height="${size}" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${iconPaths[name] || iconPaths.file}</svg>`;
   const escapes = { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' };
   const e = (value = '') => String(value).replace(/[&<>"']/g, char => escapes[char]);
   const plural = (count, singular, pluralValue) => `${count} ${count === 1 ? singular : pluralValue}`;
   const stamp = (value) => new Intl.DateTimeFormat('en-US', { day: '2-digit', month: 'short', hour: '2-digit', minute: '2-digit' }).format(new Date(value));
-  const ago = (value) => {
-    const minutes = Math.max(0, Math.floor((Date.now() - new Date(value)) / 60000));
-    if (minutes < 1) return 'Just now';
-    if (minutes < 60) return `${minutes} min ago`;
-    const hours = Math.floor(minutes / 60);
-    if (hours < 24) return `${hours} hr ago`;
-    return `${plural(Math.floor(hours / 24), 'day', 'days')} ago`;
-  };
   const badge = (level) => `<span class="badge ${e(level)}"><span></span>${levelLabels[level]}</span>`;
-  const fileIcon = (doc, size = 22) => `<span class="file-icon ${e(doc.color || 'purple')}">${icon(doc.icon, size)}</span>`;
-  const iconButton = (action, name, label, extra = '') => `<button type="button" class="icon-button ${extra}" data-action="${action}" title="${label}" aria-label="${label}">${icon(name)}</button>`;
-  const button = (action, text, name, classes = 'button secondary', attrs = '') => `<button type="button" class="${classes}" data-action="${action}" ${attrs}>${name ? icon(name, 17) : ''}${text}</button>`;
+  const iconButton = (action, name, label, extra = '', attrs = '') => `<button type="button" class="icon-button ${extra}" data-action="${action}" title="${label}" aria-label="${label}" ${attrs}>${icon(name, 18)}</button>`;
+  const button = (action, text, name = '', classes = 'button secondary', attrs = '') => `<button type="button" class="${classes}" data-action="${action}" ${attrs}>${name ? icon(name, 16) : ''}${text}</button>`;
+  const menuItem = (action, text, name = '', attrs = '', danger = false) => `<button type="button" class="menu-item${danger ? ' danger' : ''}" data-action="${action}" ${attrs}>${name ? icon(name, 15) : ''}<span>${text}</span></button>`;
+  const contextMenu = (label, itemsHtml, extraClass = '') => `<details class="context-menu ${extraClass}"><summary aria-label="${e(label)}" title="${e(label)}">${icon('more', 16)}</summary><div class="context-menu-list">${itemsHtml}</div></details>`;
   const options = (items, selected) => items.map(([id, label]) => `<option value="${e(id)}"${id === selected ? ' selected' : ''}>${e(label)}</option>`).join('');
   const levelOptions = () => api.levels.map(level => [level, levelLabels[level]]);
   const actionLink = (action, text, attrs = '') => `<button class="text-button" type="button" data-action="${action}" ${attrs}>${text}</button>`;
@@ -118,13 +118,14 @@
     try { api.save(state); } catch { toast('The browser could not save this change.'); }
   };
 
-  const desktopLibrary = matchMedia('(min-width: 1000px)');
+  const desktopShell = matchMedia('(min-width: 861px)');
   const vault = window.ContextFileLibrary({
     attachments, icon, e, button, options, fileSize, download, modal, formError, toast, render,
     workspace: () => historyKey, docs: () => state.docs, writable: () => can('writeDocuments'),
     exportable: () => can('exportContext'), contextId: () => ui.libraryContext,
     viewing: () => ui.page === 'library' && (!gateway || Boolean(state.account))
   });
+
   let snapshotRequest = 0;
   function installSnapshot(snapshot) {
     const same = state.account?.id === snapshot.account.id && state.account?.person.id === snapshot.account.person.id;
@@ -225,38 +226,57 @@
     try { chats.save(historyKey, history); } catch { toast('The browser could not save your chat history.'); }
   }
 
-  const freshness = (doc) => doc.freshness || (state.suggestions.some(suggestion => suggestion.docId === doc.id) ? 'review' : gateway ? 'unknown' : 'current');
-  const freshnessLabels = { current: 'Current', review: 'Change to review', stale: 'Review due', unknown: 'Review status unknown' };
-  const freshnessBadge = (doc) => `<span class="freshness ${freshness(doc)}">${icon(freshness(doc) === 'current' ? 'check' : 'clock', 13)}${freshnessLabels[freshness(doc)]}</span>`;
-  const backendStatus = () => ui.workspaceError ? 'Connection lost' : state.account ? 'Workspace connected' : 'Loading workspace';
+  const backendStatus = () => ui.workspaceError ? 'Connection lost' : state.account ? 'Workspace connected' : 'Connecting…';
+
+  function welcomePage() {
+    return `<section class="welcome-screen" aria-labelledby="welcome-headline">
+      <header class="welcome-top">
+        <span class="wordmark wordmark-landing" id="welcome-wordmark">Vaultr</span>
+      </header>
+      <div class="welcome-body" id="welcome-body">
+        <h1 class="welcome-headline" id="welcome-headline">Your personal context<br>for AI. Private by design.</h1>
+        <p class="welcome-description">Store your knowledge locally, organise your context, and control what you share with AI.</p>
+        <div class="welcome-actions">
+          <button type="button" class="button primary welcome-cta" data-action="get-started">Get started</button>
+        </div>
+      </div>
+      <div aria-hidden="true"></div>
+    </section>`;
+  }
 
   function navigation() {
+    if (ui.page === 'welcome') {
+      sidebarEl.inert = true;
+      sidebarEl.innerHTML = '';
+      return;
+    }
     const active = ui.page === 'file' || ui.page === 'folder' ? 'library' : ui.page;
-    const modern = ui.page === 'library';
-    const nav = (key, glyph) => `<a class="nav-item ${active === key ? 'active' : ''}" href="#${key}" aria-label="${pages[key]}" title="${pages[key]}"${active === key ? ' aria-current="page"' : ''}>${icon(glyph, 18)}<span>${pages[key]}</span></a>`;
-    const workspaceName = state.account?.name || (gateway ? 'Local workspace' : 'Studio Nord');
-    const person = gateway ? state.account?.person.name || 'Workspace' : 'Lena Fischer';
-    $('#sidebar').inert = !ui.menuOpen && !(modern && desktopLibrary.matches);
-    $('#sidebar').innerHTML = `
-      <a class="brand" href="#home" aria-label="Context Control" title="Context Control"><span class="brand-mark">${icon('logo', 23)}</span><span>Context Control</span></a>
-      <button class="workspace-select" type="button" data-action="settings" aria-label="${e(workspaceName)} · Settings" title="${e(workspaceName)}">
-        <span class="workspace-mark">${icon('building', 17)}</span><span class="workspace-name"><strong>${e(workspaceName)}</strong><small>Workspace</small></span>${icon('down', 13)}
-      </button>
-      <button type="button" class="sidebar-search" data-action="search" aria-label="Search context" title="Search context">${icon('search', 17)}<span>Search</span><kbd>⌘ K</kbd></button>
+    const navLink = (key, glyph) => `<a class="nav-item${active === key ? ' active' : ''}" href="#${key}"${active === key ? ' aria-current="page"' : ''}>${icon(glyph, 18)}<span>${pages[key]}</span></a>`;
+    sidebarEl.inert = !desktopShell.matches && !ui.menuOpen;
+    sidebarEl.innerHTML = `
+      <div class="sidebar-header">
+        <a class="wordmark wordmark-sidebar" id="sidebar-wordmark" href="#home" aria-label="Vaultr">Vaultr</a>
+      </div>
+      <button type="button" class="sidebar-new-chat" data-action="sidebar-new-chat"${ui.busy ? ' disabled' : ''}>${icon('plus', 18)}<span>New chat</span></button>
       <nav class="primary-nav" aria-label="Main navigation">
-        <p>Workspace</p>${nav('home', 'home')}${nav('library', modern ? 'folder' : 'library')}${nav('history', modern ? 'chat-bubble' : 'clock')}
-        <p>Admin</p>${can('viewActivity') ? nav('dashboard', modern ? 'bars' : 'dashboard') : ''}${nav('connections', modern ? 'link' : 'plug')}
+        ${navLink('home', 'chat')}
+        ${navLink('library', 'folder')}
+        ${navLink('history', 'clock')}
+        ${can('viewActivity') ? navLink('dashboard', 'shield') : ''}
+        ${navLink('connections', 'link')}
       </nav>
       <div class="sidebar-bottom">
-        <div class="local-status"><span class="local-icon">${icon('shield', 16)}</span><span><strong>Local workspace</strong><small><i class="${gateway && ui.workspaceError ? 'status-error' : ''}"></i> ${gateway ? backendStatus() : 'On this device'}</small></span></div>
-        <button type="button" class="profile" data-action="settings" aria-label="Workspace settings" title="Workspace settings">
-          <span class="avatar">${e(person.split(/\s+/).slice(0, 2).map(word => word[0]).join(''))}</span><span><strong>${e(person)}</strong><small>${e(gateway ? state.account?.person.role || 'Local access' : 'Workspace admin')}</small></span>${icon('settings', 16)}
-        </button>
+        <button type="button" class="nav-item" data-action="search">${icon('search', 18)}<span>Search</span><kbd>⌘K</kbd></button>
+        <button type="button" class="nav-item" data-action="settings">${icon('settings', 18)}<span>Settings</span></button>
+        <div class="local-status" role="status">
+          <span class="status-dot${gateway && ui.workspaceError ? ' status-error' : ''}" aria-hidden="true"></span>
+          <span>${gateway ? backendStatus() : 'Stored on this device'}</span>
+        </div>
       </div>`;
   }
 
-  function heading(title, description, actions = '') {
-    return `<div class="page-heading"><div><h1>${title}</h1><p>${description}</p></div>${actions ? `<div class="heading-actions">${actions}</div>` : ''}</div>`;
+  function heading(title, description = '', actionsHtml = '') {
+    return `<header class="page-heading"><div><h1>${title}</h1>${description ? `<p>${description}</p>` : ''}</div>${actionsHtml ? `<div class="heading-actions">${actionsHtml}</div>` : ''}</header>`;
   }
 
   const inChatArea = (page = ui.page) => page === 'home' || page === 'file';
@@ -266,25 +286,28 @@
   function library() {
     vault.sync();
     if (ui.libraryContext) {
-      return `<section class="vault-page">${heading('Context library', 'Your files and knowledge, stored locally.')}
+      return `<section class="vault-page">${heading('Context', 'Extracted knowledge and source provenance.')}
         <div class="vault-context">${vault.extracted()}</div>
       </section>`;
     }
-    return `<section class="vault-page">${heading('Context library', 'Your files and knowledge, stored locally.', can('writeDocuments') ? button('vault-add', 'Add files', 'plus', 'vault-primary') : '')}
+    const secondaryItems = [
+      can('writeDocuments') ? menuItem('new', 'New context file', 'plus') : '',
+      can('writeDocuments') && can('exportContext') && state.docs.length ? menuItem('master-edit', 'Edit full context', 'edit') : '',
+      state.suggestions.length ? menuItem('updates', `Suggestions (${state.suggestions.length})`, 'sparkles') : '',
+      gateway && can('writeDocuments') ? menuItem('check-sources', 'Check source freshness', 'restore') : ''
+    ].filter(Boolean).join('');
+    const headerActions = [
+      can('writeDocuments') ? button('vault-add', 'Add files', 'plus', 'vault-primary') : '',
+      secondaryItems ? contextMenu('More context actions', secondaryItems) : ''
+    ].filter(Boolean).join('');
+    return `<section class="vault-page">${heading('Context', 'Organise local knowledge, original files, and AI permissions.', headerActions)}
       <input type="file" id="vault-picker" multiple hidden>
       ${vault.explorer()}
     </section>`;
   }
 
-  function folderTone(doc) {
-    const palette = { business: 'ocean', product: 'iris', investors: 'copper', team: 'sage', brand: 'rose', operations: 'ink' };
-    const accents = ['ocean', 'iris', 'copper', 'sage', 'rose', 'ink'];
-    return Object.hasOwn(palette, doc.id) ? palette[doc.id] : accents[state.docs.indexOf(doc) % accents.length];
-  }
-
-  const libraryBack = (folderId = '') => `<a class="file-back" href="#library"${folderId ? ` data-action="vault-back-folder" data-id="${e(folderId)}"` : ''}>${icon('back', 15)} Context library</a>`;
-
-  const folderMark = doc => `<span class="folder-picker-mark tone-${doc ? folderTone(doc) : 'ink'}" aria-hidden="true"><span class="cover-art"></span>${icon(doc ? 'folder' : 'layers', 17)}</span>`;
+  const libraryBack = (folderId = '') => `<a class="file-back" href="#library"${folderId ? ` data-action="vault-back-folder" data-id="${e(folderId)}"` : ''}>${icon('back', 15)} Context</a>`;
+  const folderMark = doc => `<span class="folder-picker-mark" aria-hidden="true">${icon(doc ? 'folder' : 'layers', 17)}</span>`;
 
   function folderChoices({ legend, selected, full = false }) {
     const entry = doc => {
@@ -292,7 +315,7 @@
       return `<label class="folder-option${doc ? '' : ' all-folders'}">
         <input class="sr-only" type="radio" name="folder" value="${e(id)}" required${id === selected ? ' checked' : ''}>
         <span class="folder-option-body">${folderMark(doc)}
-          <span class="folder-option-name"><strong>${e(doc?.title || 'Full context')}</strong><small>${e(doc?.name || 'All context documents')}</small></span>
+          <span class="folder-option-name"><strong>${e(doc?.title || 'Full context')}</strong><small>${e(doc?.name || 'All local context files')}</small></span>
           <span class="folder-option-check" aria-hidden="true">${icon('check', 12)}</span>
         </span>
       </label>`;
@@ -307,17 +330,16 @@
 
   function folderPage() {
     const doc = docById(ui.folderId);
-    if (!doc) return `${libraryBack()}${heading('Folder unavailable', 'Return to the library to choose another folder.')}`;
+    if (!doc) return `${libraryBack()}${heading('Folder unavailable', 'Return to Context to select another category.')}`;
     const uploaded = ui.folder?.files || [];
     return `<section class="folder-page">
-      ${libraryBack()}${heading(e(doc.title), e(doc.description || 'Context document and related files.'), can('writeDocuments') ? button('folder-upload', 'Upload files', 'plus', 'button primary') : '')}
-      <section class="panel folder-files" aria-labelledby="folder-files-title">
-        <header><h2 id="folder-files-title">Files</h2><span>Uploads on this device</span></header>
+      ${libraryBack()}${heading(e(doc.title), e(doc.description || 'Context document and associated local files.'), can('writeDocuments') ? button('folder-upload', 'Add files', 'plus', 'button primary') : '')}
+      <section class="folder-files" aria-label="Category files">
         <ul>
-          <li><a class="folder-row" href="#file/${encodeURIComponent(doc.id)}"><span class="folder-file-icon">${icon('file', 19)}</span><span class="folder-file-name"><strong>${e(doc.name)}</strong><small>Context document</small></span>${icon('chevron', 16)}</a></li>
-          ${uploaded.map(file => `<li><button type="button" class="folder-row" data-action="download-attachment" data-id="${e(file.id)}" data-folder="${e(doc.id)}" aria-label="${e(`Download ${file.name}`)}"><span class="folder-file-icon">${icon('attachment', 19)}</span><span class="folder-file-name"><strong>${e(file.name)}</strong><small>${fileSize(file.size)}</small></span>${icon('download', 17)}</button></li>`).join('')}
+          <li><a class="folder-row" href="#file/${encodeURIComponent(doc.id)}"><span class="folder-file-icon">${icon('file', 18)}</span><span class="folder-file-name"><strong>${e(doc.name)}</strong><small>Context document</small></span>${icon('chevron', 16)}</a></li>
+          ${uploaded.map(file => `<li><button type="button" class="folder-row" data-action="download-attachment" data-id="${e(file.id)}" data-folder="${e(doc.id)}" aria-label="${e(`Download ${file.name}`)}"><span class="folder-file-icon">${icon('attachment', 18)}</span><span class="folder-file-name"><strong>${e(file.name)}</strong><small>${fileSize(file.size)}</small></span>${icon('download', 16)}</button></li>`).join('')}
         </ul>
-        ${ui.folder?.error ? `<p class="folder-note" role="alert">${e(ui.folder.error)} ${actionLink('retry-folder', 'Retry')}</p>` : !ui.folder?.files ? '<p class="folder-note" role="status">Loading uploads…</p>' : ''}
+        ${ui.folder?.error ? `<p class="folder-note" role="alert">${e(ui.folder.error)} ${actionLink('retry-folder', 'Retry')}</p>` : !ui.folder?.files ? '<p class="folder-note" role="status">Loading files…</p>' : ''}
       </section>
     </section>`;
   }
@@ -345,18 +367,6 @@
     return chatPage(false);
   }
 
-  function starterActions() {
-    const items = [
-      ['product', 'Product goals', 'What are our current product goals?', 'cube'],
-      ['business', 'Business model', 'What is our business model?', 'briefcase'],
-      ['team', 'Team roles', 'Who owns what on the team?', 'users']
-    ];
-    const available = items.filter(([id]) => state.docs.some(doc => doc.id === id));
-    return available.length ? `<div class="starter-actions" aria-label="Suggested questions">${available.map(([, title, prompt, glyph]) =>
-      button('starter-question', title, glyph, 'starter-question', `data-value="${e(prompt)}"`)
-    ).join('')}</div>` : '';
-  }
-
   function evidenceForChat() {
     return ui.evidence?.thread === currentChat()?.id ? ui.evidence : null;
   }
@@ -365,7 +375,7 @@
     if (!evidence || !evidence.sections.length) return '';
     const sections = evidence.sections;
     return `<details class="evidence-panel ${evidence.active ? 'context-in-use' : 'context-settled'}">
-      <summary>${icon('sparkles', 15)} ${evidence.active ? 'Context in use' : 'Context used'} · ${evidence.whole ? 'full file' : plural(sections.length, 'section', 'sections')}</summary>
+      <summary>${icon('layers', 14)} ${evidence.active ? 'Using local context' : 'Context used'} · ${evidence.whole ? 'full file' : plural(sections.length, 'section', 'sections')}</summary>
       <div>${sections.map(piece => `<blockquote><strong>${e(piece.name)} · ${e(piece.heading)}</strong>${file ? '' : `<mark class="context-mark">${e(piece.text)}</mark>`}</blockquote>`).join('')}</div>
     </details>`;
   }
@@ -375,7 +385,7 @@
   function messageAttachments(files) {
     if (!Array.isArray(files) || !files.length) return '';
     const visible = files.filter(file => file && typeof file.id === 'string');
-    return visible.length ? `<div class="message-attachments">${visible.map(file => button('download-attachment', e(file.name), 'attachment', 'source-pill', `data-folder="${e(file.folder)}" data-id="${e(file.id)}" title="Download attachment"`)).join('')}</div>` : '';
+    return visible.length ? `<div class="message-attachments">${visible.map(file => button('download-attachment', e(file.name), 'attachment', 'attachment-chip', `data-folder="${e(file.folder)}" data-id="${e(file.id)}" title="Download attachment"`)).join('')}</div>` : '';
   }
 
   function chatPage(embedded = false, file = null) {
@@ -384,76 +394,98 @@
     const messages = thread?.messages ?? [];
     const finished = thread?.closedAt;
     const chatStarted = Boolean(messages.length);
-    const mode = state.settings.runtime ? 'Local AI service' : 'Local context search';
-    const scopeName = scope ? docById(scope)?.title || 'Folder unavailable' : 'Full context';
+    const privacyMode = state.settings.runtime ? 'Local AI · Kept local' : 'Local search · Kept local';
+    const scopeName = scope ? docById(scope)?.title || 'Unavailable' : 'Full context';
     const currentRequest = ui.busy && ui.busyThread === thread?.id;
     const proposal = file && ui.proposals.get(file.id);
-    const flow = !embedded || messages.length || currentRequest || ui.chatError || proposal ? `<div class="chat-flow" id="chat-flow" role="log" aria-label="Chat history" aria-live="polite">
-          ${messages.length ? messages.map((message, index) => `<div class="message ${message.role}">${message.role === 'assistant' ? `<div class="message-head"><span class="mini-brand">${icon('logo', 15)}</span><strong>${message.demo ? 'Context search' : 'Local assistant'}</strong></div>` : ''}
-            ${messageAttachments(message.attachments)}
-            <div class="message-text ${message.role === 'assistant' ? 'markdown' : ''}">${message.role === 'assistant' ? markdown(message.text) : e(message.text)}</div>
-            ${message.role === 'assistant' && !file ? `<div class="chat-sources">
-              ${message.sources?.map(source => source.original
-                ? `<a href="${vault.contextLink(source.id)}" class="source-pill">${icon('file', 17)}${e(source.name)}</a>`
-                : button('open', e(source.name), 'file', 'source-pill', `data-id="${e(source.id)}"`)).join('') || ''}
-              ${button('copy-answer', 'Copy answer', 'copy', 'source-pill', `data-value="${index}"`)}
-            </div>` : ''}
-          </div>`).join('') : embedded ? '' : ``}
-          ${currentRequest ? `<div class="message assistant working">${e(ui.busyLabel || 'Finding relevant context…')}</div>` : ''}
-          ${ui.chatError ? `<div class="inline-error" role="alert">${e(ui.chatError)}</div>` : ''}
-          ${proposal ? `<div class="proposal-callout">${icon('edit', 17)}<span>Edit proposal ready</span>${button('review-file-edit', 'Review proposal', 'eye')}</div>` : ''}
-        </div>` : '';
-    const contextControl = file
-      ? `<span class="context-chip pinned" title="${e(file.name)}">${icon('lock', 14)} <span>${file.id === 'master' ? 'Full context' : e(file.title)}</span></span>`
-      : `<button class="context-chip context-picker" type="button" id="chat-source" data-action="chat-context" aria-label="${e(`Chat context: ${scopeName}`)}" aria-haspopup="dialog"${ui.busy || ui.voice || ui.voicePending ? ' disabled' : ''}>${icon(scope ? 'folder' : 'layers', 16)}<span>${e(scopeName)}</span>${icon('down', 13)}</button>`;
-    const canAttach = can('writeDocuments') && Boolean(historyKey) && (!scope || docById(scope));
-    const pending = ui.chatAttachments.length ? `<ul class="composer-attachments" aria-label="Attached files">${ui.chatAttachments.map(file => `<li>
-      ${icon('attachment', 15)}<span><strong title="${e(file.name)}">${e(file.name)}</strong><small>${e(attachmentFolderName(file.folder))}</small></span>
-      <button type="button" data-action="detach-file" data-id="${e(file.id)}" aria-label="${e(`Remove ${file.name} from this message`)}" title="Remove from message">${icon('close', 13)}</button>
-    </li>`).join('')}</ul>` : '';
-    const composer = finished ? `<div class="finished-chat">
-      <span>${icon('check', 15)} Chat closed</span>
-      ${button('capture-thread', 'Add to context', 'layers', 'button secondary', `data-id="${e(thread.id)}"`)}
-      ${button('new-chat', 'New chat', 'plus', 'button secondary')}
-    </div>` : `<div class="composer-area">
-          <form class="composer" id="chat-form">
-            ${pending}
-            <label class="sr-only" for="chat-input">Message</label><textarea id="chat-input" rows="2" placeholder="Ask anything"></textarea>
-            <div class="composer-tools">
-              <div class="composer-context">${canAttach ? `<button type="button" class="icon-button add-attachment" data-action="chat-upload" aria-label="Attach files" title="Attach files"${ui.busy ? ' disabled' : ''}>${icon('plus', 18)}</button>` : ''}${contextControl}${file && can('writeDocuments') ? `<button class="context-chip edit-intent" type="button" data-action="toggle-chat-edit" aria-pressed="${ui.editMode}"${ui.busy ? ' disabled' : ''} aria-label="Suggest an edit" title="Suggest an edit">${icon('sparkles', 15)} <span>Edit</span></button>` : ''}</div>
-              <div><span class="voice-label" id="voice-label">${ui.voice ? 'Recording' : ui.voicePending ? 'Preparing microphone…' : ''}</span>
-                ${embedded && messages.length ? iconButton('new-chat', 'chat', 'New chat in this context') : ''}
-                ${iconButton('voice', ui.voice ? 'square' : 'micro', ui.voice ? 'Stop recording' : 'Dictate locally', ui.voice ? 'recording' : '')}
-                <button class="button primary send" ${ui.busy ? 'disabled' : ''} type="submit" aria-label="Send message">${icon('send', 21)}</button>
-              </div>
-            </div>
-          </form>
-        </div>`;
-    const evidence = evidencePanel(evidenceForChat(), file);
-    const sessionActions = messages.length && !finished ? `<div class="session-actions">
-      ${button('capture-thread', 'Add to context', 'layers', 'button secondary', `data-id="${e(thread.id)}"`)}
-      ${button('finish-thread', 'Close chat', 'check', 'button secondary', `data-id="${e(thread.id)}"`)}
+
+    const renderAssistantMenu = index => {
+      const items = [
+        menuItem('copy-answer', 'Copy answer', 'copy', `data-value="${index}"`),
+        thread && can('writeDocuments') ? menuItem('capture-thread', 'Add to context', 'layers', `data-id="${e(thread.id)}"`) : ''
+      ].filter(Boolean).join('');
+      return contextMenu('Response actions', items, 'message-menu');
+    };
+
+    const flow = !embedded || messages.length || currentRequest || ui.chatError || proposal ? `<div class="chat-flow" id="chat-flow" role="log" aria-label="Conversation" aria-live="polite">
+      ${messages.length ? messages.map((message, index) => `<article class="message ${message.role}">
+        ${message.role === 'assistant' ? renderAssistantMenu(index) : ''}
+        ${messageAttachments(message.attachments)}
+        <div class="message-text ${message.role === 'assistant' ? 'markdown' : ''}">${message.role === 'assistant' ? markdown(message.text) : e(message.text)}</div>
+        ${message.role === 'assistant' && !file && message.sources?.length ? `<div class="chat-sources">
+          ${message.sources.map(source => source.original
+            ? `<a href="${vault.contextLink(source.id)}" class="source-link">${icon('file', 13)}<span>${e(source.name)}</span></a>`
+            : `<button type="button" class="source-link" data-action="open" data-id="${e(source.id)}">${icon('file', 13)}<span>${e(source.name)}</span></button>`).join('')}
+        </div>` : ''}
+      </article>`).join('') : ''}
+      ${currentRequest ? `<div class="message assistant working">${e(ui.busyLabel || 'Searching local context…')}</div>` : ''}
+      ${ui.chatError ? `<div class="inline-error" role="alert">${e(ui.chatError)}</div>` : ''}
+      ${proposal ? `<div class="proposal-callout"><span>${icon('edit', 16)} Edit proposal ready</span>${button('review-file-edit', 'Review proposal', '', 'button secondary')}</div>` : ''}
     </div>` : '';
+
+    const contextControl = file
+      ? `<span class="context-chip pinned" title="${e(file.name)}">${icon('lock', 13)}<span>${file.id === 'master' ? 'Full context' : e(file.title)}</span></span>`
+      : `<button class="context-chip context-picker" type="button" id="chat-source" data-action="chat-context" aria-label="${e(`Context scope: ${scopeName}`)}" aria-haspopup="dialog"${ui.busy || ui.voice || ui.voicePending ? ' disabled' : ''}>${icon(scope ? 'folder' : 'layers', 14)}<span>${e(scopeName)}</span>${icon('down', 12)}</button>`;
+
+    const canAttach = can('writeDocuments') && Boolean(historyKey) && (!scope || docById(scope));
+    const pending = ui.chatAttachments.length ? `<ul class="composer-attachments" aria-label="Attached files">${ui.chatAttachments.map(item => `<li>
+      ${icon('attachment', 14)}<span><strong title="${e(item.name)}">${e(item.name)}</strong><small>${e(attachmentFolderName(item.folder))}</small></span>
+      <button type="button" data-action="detach-file" data-id="${e(item.id)}" aria-label="${e(`Remove ${item.name}`)}" title="Remove">${icon('close', 13)}</button>
+    </li>`).join('')}</ul>` : '';
+
+    const composer = finished ? `<div class="finished-chat">
+      <span>${icon('lock', 14)} Conversation closed · Kept local</span>
+      ${can('writeDocuments') ? actionLink('capture-thread', 'Add to context', `data-id="${e(thread.id)}"`) : ''}
+    </div>` : `<div class="composer-area">
+      <form class="composer" id="chat-form">
+        ${pending}
+        <label class="sr-only" for="chat-input">Prompt</label>
+        <textarea id="chat-input" rows="1" placeholder="Ask anything..."></textarea>
+        <div class="composer-tools">
+          <div class="composer-context">
+            ${canAttach ? iconButton('chat-upload', 'attachment', 'Attach files', 'add-attachment', ui.busy ? 'disabled' : '') : ''}
+            ${contextControl}
+            ${file && can('writeDocuments') ? `<button class="context-chip edit-intent" type="button" data-action="toggle-chat-edit" aria-pressed="${ui.editMode}"${ui.busy ? ' disabled' : ''}>${icon('edit', 13)}<span>Suggest edit</span></button>` : `<button type="button" class="privacy-pill" data-action="settings" title="Model and privacy settings">${icon('lock', 13)}<span>${privacyMode}</span></button>`}
+          </div>
+          <div class="composer-submit-group">
+            <span class="voice-label" id="voice-label">${ui.voice ? 'Recording' : ui.voicePending ? 'Preparing microphone…' : ''}</span>
+            ${iconButton('voice', ui.voice ? 'square' : 'micro', ui.voice ? 'Stop dictation' : 'Dictate locally', ui.voice ? 'recording' : '')}
+            <button class="button primary send" ${ui.busy ? 'disabled' : ''} type="submit" aria-label="Send message">${icon('send', 16)}</button>
+          </div>
+        </div>
+      </form>
+    </div>`;
+
+    const evidence = evidencePanel(evidenceForChat(), file);
+    const threadMenuItems = thread && messages.length ? [
+      can('writeDocuments') ? menuItem('capture-thread', 'Add to context', 'layers', `data-id="${e(thread.id)}"`) : '',
+      !finished ? menuItem('finish-thread', 'Close conversation', 'check', `data-id="${e(thread.id)}"`) : ''
+    ].filter(Boolean).join('') : '';
+
     if (!embedded) {
-      return `<section class="start-page ${chatStarted ? 'has-conversation' : 'start-welcome'}" aria-label="Local chat">
-        ${chatStarted ? `<header class="conversation-header"><div><a href="#home" data-action="fresh-home">Context Control</a><span>${e(thread.title || 'Chat')}</span></div>
-          ${button('new-chat', 'New chat', 'plus', 'conversation-new')}</header>` : `<div class="start-heading">
-          <h1>Context Control</h1>
-          <p>Ask questions about your team’s knowledge in a private, local chat.</p>
-        </div>`}
-        <div class="chat-frame start-frame">
-          ${chatStarted ? `<div class="start-transcript">${evidence}${flow}</div><div class="start-dock">${composer}${sessionActions}</div>` : `
+      return `<section class="start-page ${chatStarted ? 'has-conversation' : 'start-welcome'}" aria-label="Chat workspace">
+        ${chatStarted ? `<header class="conversation-header">
+          <div class="conversation-title-group">
+            <h1>${e(thread.title || 'Conversation')}</h1>
+            ${scope ? `<span class="conversation-scope">${e(scopeName)}</span>` : ''}
+          </div>
+          ${threadMenuItems ? contextMenu('Conversation actions', threadMenuItems) : ''}
+        </header>` : ''}
+        <div class="chat-frame start-frame" id="start-frame">
+          ${chatStarted ? `<div class="start-transcript">${evidence}${flow}</div><div class="start-dock">${composer}</div>` : `
             ${ui.chatError ? `<p class="inline-error" role="alert">${e(ui.chatError)}</p>` : ''}
             ${composer}
-            ${starterActions()}
-            <div class="start-mode">${icon('lock', 13)} ${mode}</div>
           `}
         </div>
       </section>`;
     }
-    return `<section class="chat-page inline-chat file-chat" aria-label="Local chat">
-      <div class="inline-chat-head"><h2>File chat</h2><div><span class="chat-mode">${icon('lock', 14)} ${mode}</span></div></div>
-      <div class="chat-frame">${composer}${sessionActions}${evidence}${flow}</div>
+
+    return `<section class="chat-page inline-chat file-chat" aria-label="File chat">
+      <div class="inline-chat-head">
+        <h2>Ask about this file</h2>
+        ${threadMenuItems ? contextMenu('File chat actions', threadMenuItems) : `<span class="conversation-scope">${privacyMode}</span>`}
+      </div>
+      <div class="chat-frame">${composer}${evidence}${flow}</div>
     </section>`;
   }
 
@@ -485,7 +517,21 @@
       ${stale ? '<p class="notice">The file has changed since this proposal. Ask for the edit again.</p>' : ''}
       <div class="compare"><div><h3>Current</h3><pre>${e(proposal.before)}</pre></div><div><h3>Proposal</h3><pre>${e(proposal.after)}</pre></div></div>
       <p class="form-error" id="proposal-error" role="alert" hidden></p>`,
-      `${button('close', 'Close')}${button('dismiss-file-edit', 'Discard proposal')}<span class="spacer"></span>${button('apply-file-edit', 'Save edit', 'check', 'button primary', stale ? 'disabled' : '')}`);
+      `${button('close', 'Close')}${button('dismiss-file-edit', 'Discard')}<span class="spacer"></span>${button('apply-file-edit', 'Save edit', 'check', 'button primary', stale ? 'disabled' : '')}`);
+  }
+
+  function historyDateBucket(isoString) {
+    const date = new Date(isoString);
+    const now = new Date();
+    const startOfToday = new Date(now.getFullYear(), now.getMonth(), now.getDate());
+    const startOfYesterday = new Date(startOfToday);
+    startOfYesterday.setDate(startOfYesterday.getDate() - 1);
+    const startOfWeek = new Date(startOfToday);
+    startOfWeek.setDate(startOfWeek.getDate() - 7);
+    if (date >= startOfToday) return 'Today';
+    if (date >= startOfYesterday) return 'Yesterday';
+    if (date >= startOfWeek) return 'Previous 7 days';
+    return 'Older';
   }
 
   function historyRows() {
@@ -493,32 +539,54 @@
     const threads = history.threads.filter(thread => thread.messages.length && (!query ||
       [thread.title, thread.name, ...thread.messages.map(message => message.text)].join(' ').toLocaleLowerCase('en').includes(query)
     )).sort((a, b) => b.updated.localeCompare(a.updated));
-    if (!threads.length) return `<div class="empty">${query ? 'No chats match your search.' : 'Conversations appear here after your first message.'}</div>`;
-    return threads.map(thread => {
-      const name = thread.name || (thread.scope ? docById(thread.scope)?.name || thread.scope : 'Full context');
-      const last = thread.messages.at(-1);
-      const status = thread.captured?.length ? 'Saved' : thread.captureError ? 'Add to context pending' : thread.closedAt ? 'Closed' : 'Open';
-      return `<article class="history-row">
-        <button type="button" class="history-open" data-action="open-thread" data-id="${e(thread.id)}">
-          ${fileIcon({ icon: 'chat', color: thread.scope ? 'blue' : 'purple' }, 18)}
-          <span><strong>${e(thread.title || 'Chat')}</strong><small>${e(name)} · ${stamp(thread.updated)} · ${e(status)}</small><span>${e(last.text.replace(/\s+/g, ' ').slice(0, 124))}</span></span>
-        </button>
-        ${can('writeDocuments') ? button('capture-thread', 'Add to context', 'layers', 'button secondary', `data-id="${e(thread.id)}"`) : ''}
-      </article>`;
-    }).join('');
+    if (!threads.length) return `<div class="empty">${query ? 'No conversations match your search.' : 'Conversations appear here once you start chatting.'}</div>`;
+
+    const buckets = new Map();
+    for (const thread of threads) {
+      const group = historyDateBucket(thread.updated);
+      if (!buckets.has(group)) buckets.set(group, []);
+      buckets.get(group).push(thread);
+    }
+
+    return `<div class="history-groups">${[...buckets.entries()].map(([group, items]) => `
+      <section class="history-group">
+        <h2 class="history-group-heading">${e(group)}</h2>
+        <div class="history-group-list">
+          ${items.map(thread => {
+            const scopeLabel = thread.scope ? (docById(thread.scope)?.title || thread.name || thread.scope) : '';
+            const menuItems = [
+              menuItem('open-thread', 'Open conversation', 'chat', `data-id="${e(thread.id)}"`),
+              can('writeDocuments') ? menuItem('capture-thread', 'Add to context', 'layers', `data-id="${e(thread.id)}"`) : '',
+              !thread.closedAt ? menuItem('finish-thread', 'Close conversation', 'check', `data-id="${e(thread.id)}"`) : '',
+              menuItem('delete-thread', 'Delete', 'trash', `data-id="${e(thread.id)}"`, true)
+            ].filter(Boolean).join('');
+            return `<article class="history-row">
+              <button type="button" class="history-open" data-action="open-thread" data-id="${e(thread.id)}">
+                <span class="history-title-wrap">
+                  <strong>${e(thread.title || 'Untitled conversation')}</strong>
+                  ${scopeLabel ? `<span class="history-scope-tag">${e(scopeLabel)}</span>` : ''}
+                  ${thread.captured?.length ? '<span class="history-scope-tag">Saved</span>' : ''}
+                </span>
+                <span class="history-date">${stamp(thread.updated)}</span>
+              </button>
+              ${contextMenu(`Actions for ${thread.title || 'conversation'}`, menuItems)}
+            </article>`;
+          }).join('')}
+        </div>
+      </section>`).join('')}</div>`;
   }
 
   function historyPage() {
     const canAutomate = Boolean(state.settings.runtime) && can('writeDocuments');
-    return `${heading('Chat history', 'Reopen earlier chats and save relevant notes to your library.')}
-      <section class="panel history-prefs">
-        <div><h2>Save notes when a chat closes</h2><p>${canAutomate ? 'The local AI service summarises relevant information and adds it to the matching Markdown files.' : 'Automatic capture requires a local AI service and permission to edit files.'}</p></div>
-        <button class="switch" type="button" role="switch" aria-label="Automatically save notes from closed chats" aria-checked="${history.automatic}" data-action="automatic-capture" ${!canAutomate && !history.automatic ? 'disabled' : ''}><span></span></button>
-      </section>
-      <section class="panel history-list">
-        <div class="history-list-head"><h2>Conversations</h2><label class="search-field">${icon('search', 16)}<input id="history-query" type="search" placeholder="Search chats" aria-label="Search chats" value="${e(ui.historyQuery || '')}"></label></div>
-        <div id="history-results" aria-live="polite">${historyRows()}</div>
-      </section>`;
+    return `${heading('History', 'Browse and reopen past local conversations.')}
+      <div class="history-toolbar">
+        <label class="search-field">${icon('search', 16)}<input id="history-query" type="search" placeholder="Search conversations..." aria-label="Search conversations" value="${e(ui.historyQuery || '')}"></label>
+        <div class="history-pref-inline">
+          <span>Auto-save notes on close</span>
+          <button class="switch" type="button" role="switch" aria-label="Automatically save notes from closed chats" aria-checked="${history.automatic}" data-action="automatic-capture" ${!canAutomate && !history.automatic ? 'disabled' : ''}><span></span></button>
+        </div>
+      </div>
+      <div id="history-results" aria-live="polite">${historyRows()}</div>`;
   }
 
   function captureModal() {
@@ -533,16 +601,16 @@
       ? proposals.length ? proposals.map(entry => `<label>${e(targets.find(doc => doc.id === entry.docId)?.name || '')}<textarea name="summary:${e(entry.docId)}" rows="5">${e(entry.markdown)}</textarea></label>`).join('')
         : '<p class="notice">The local service found no lasting information to save.</p>'
       : `${multiple ? `<label>Destination file<select id="capture-target" name="target">${options([['', configured ? 'Pick files automatically' : 'Choose a file'], ...targets.map(doc => [doc.id, doc.name])], target)}</select></label>` :
-        `<input name="target" type="hidden" value="${e(targets[0].id)}"><p class="notice">${icon('lock', 15)} ${e(targets[0].name)}</p>`}
+        `<input name="target" type="hidden" value="${e(targets[0].id)}"><p class="notice">${icon('lock', 14)} ${e(targets[0].name)}</p>`}
         <label>Context note<textarea name="manual:summary" rows="5" placeholder="What decision or detail should be saved?"></textarea></label>`;
-    modal('chat-capture', 'Add chat to context', e(source), `
+    modal('chat-capture', 'Add to context', e(source), `
       <form id="capture-form" class="form">
-        <p class="dialog-intro">${e(thread.title || 'Chat')} · ${plural(thread.messages.length, 'Message', 'messages')}</p>
+        <p class="dialog-intro">${e(thread.title || 'Conversation')} · ${plural(thread.messages.length, 'message', 'messages')}</p>
         ${fields}
         <p class="form-error" role="alert" hidden></p>
-      </form>`, `${button('close', 'Close')}<span class="spacer"></span>
+      </form>`, `${button('close', 'Cancel')}<span class="spacer"></span>
       ${configured && targets.length && !proposed ? button('capture-summarize', 'Summarise with AI', 'sparkles', 'button secondary') : ''}
-      ${targets.length && (!proposed || proposals.length) ? `<button class="button primary" form="capture-form" type="submit">${icon('check', 17)} Save to Markdown</button>` : ''}`);
+      ${targets.length && (!proposed || proposals.length) ? `<button class="button primary" form="capture-form" type="submit">Save to context</button>` : ''}`);
   }
 
   async function applyCapture(thread, proposals, key) {
@@ -598,7 +666,7 @@
           const count = proposals.length ? await applyCapture(thread, proposals, key) : 0;
           if (key !== historyKey) return;
           render();
-          toast(count ? `Automatically saved to ${plural(count, 'Markdown file', 'Markdown files')}.` : 'No new context notes to save.');
+          toast(count ? `Saved to ${plural(count, 'context file', 'context files')}.` : 'No new context notes to save.');
         } catch (error) {
           if (key !== historyKey) return;
           thread.captureError = error.message;
@@ -626,90 +694,149 @@
       return date >= start && date < tomorrow;
     });
     const actors = [...new Set(recent.map(entry => entry.actor).filter(actor => actor && actor !== '—'))].sort();
-    const approved = recent.filter(entry => ['allowed', 'approved'].includes(entry.status));
-    const pending = recent.filter(entry => entry.status === 'pending');
-    const withheld = recent.reduce((sum, entry) => sum + entry.withheldCount, 0);
+    const sharedTotal = recent.filter(entry => ['allowed', 'approved'].includes(entry.status)).length;
+    const pendingTotal = recent.filter(entry => entry.status === 'pending').length;
+    const withheldTotal = recent.reduce((sum, entry) => sum + entry.withheldCount, 0);
     const filtered = recent.filter(entry => (ui.auditStatus === 'all' || entry.status === ui.auditStatus)
       && (ui.auditAgent === 'all' || entry.agentId === ui.auditAgent)
       && (ui.auditActor === 'all' || entry.actor === ui.auditActor));
-    const metrics = [
-      ['MCP requests', recent.length, 'pulse', 'purple', 'Logged requests'],
-      ['Approved', approved.length, 'check', 'green', 'Automatic or manual'],
-      ['Withheld', withheld, 'shield', 'blue', 'Sections kept private'],
-      ['Awaiting approval', pending.length, 'clock', 'peach', 'Requests to review']
-    ];
+
     const intervals = Array.from({ length: days }, (_, index) => {
       const from = day(1 - days + index);
       const to = day(2 - days + index);
       return recent.filter(entry => new Date(entry.date) >= from && new Date(entry.date) < to).length;
     });
     const top = Math.max(4, ...intervals);
-    const graphHeight = 110;
+    const graphHeight = 96;
     const step = 500 / intervals.length;
     const bars = intervals.map((count, index) => {
       const height = Math.max(2, count * graphHeight / top);
-      const x = index * step + step * .2 + 1;
+      const x = index * step + step * 0.2 + 1;
       const date = day(1 - days + index);
       const dateLabel = new Intl.DateTimeFormat('en-US', { weekday: 'short' }).format(date);
       const dateText = new Intl.DateTimeFormat('en-US', { day: 'numeric', month: 'long' }).format(date);
-      return `<rect x="${x}" y="${graphHeight - height + 4}" width="${Math.min(step * .6, 58)}" height="${height}" rx="3" class="${index === days - 1 ? 'peak' : ''}"><title>${dateText} · ${plural(count, 'Request', 'requests')}</title></rect>${(days <= 7 || index % 5 === 0 || index === days - 1) ? `<text x="${x + Math.min(step * .6, 58) / 2}" y="137" text-anchor="middle">${days <= 7 ? dateLabel : date.getDate() + '.'}</text>` : ''}`;
+      return `<rect x="${x}" y="${graphHeight - height + 4}" width="${Math.min(step * 0.6, 48)}" height="${height}" rx="2" class="${index === days - 1 ? 'peak' : ''}"><title>${dateText} · ${plural(count, 'request', 'requests')}</title></rect>${(days <= 7 || index % 5 === 0 || index === days - 1) ? `<text x="${x + Math.min(step * 0.6, 48) / 2}" y="122" text-anchor="middle">${days <= 7 ? dateLabel : date.getDate() + '.'}</text>` : ''}`;
     }).join('');
-    return `${heading('MCP dashboard', 'See what your agents request and what they receive.', gateway ? button('reload-workspace', 'Refresh', 'clock') : button('simulate', 'Test request', 'pulse', 'button primary'))}
-      <div class="dashboard-top"><span class="soft-label">${icon(gateway ? 'pulse' : 'info', 16)} ${gateway ? (ui.checked ? `Updated ${stamp(ui.checked)}` : 'MCP activity') : 'Simulated MCP activity'}</span><label class="select-control">${icon('calendar', 16)}<select id="date-range" aria-label="Date range">${options([['7', 'Last 7 days'], ['30', 'Last 30 days']], ui.dateRange)}</select>${icon('down', 13)}</label></div>
-      <div class="metrics">${metrics.map(([label, value, glyph, color, note]) => `<article class="panel metric"><div><span>${label}</span>${fileIcon({ icon: glyph, color }, 18)}</div><strong>${new Intl.NumberFormat('en-US').format(value)}</strong><small>${note}</small></article>`).join('')}</div>
-      <div class="dashboard-panels">
-        <section class="panel chart-panel"><h2>Request history</h2><p>MCP requests per day over this period.</p>
-          <svg class="chart" viewBox="0 0 502 144" role="img" aria-label="Request history · ${intervals.join(', ')} requests per day">${[4, 40, 77, 114].map(y => `<path d="M0 ${y}H502"></path>`).join('')}${bars}</svg>
-        </section>
-        <section class="panel policy-panel"><div class="policy-title">${fileIcon({ color: 'purple', icon: 'shield' }, 19)}<h2>Sharing policy</h2></div><p>Relevant sections up to the selected level are shared automatically. Higher levels require approval.</p>
-          <div class="policy-options" aria-label="Maximum level for automatic sharing">${levelOptions().map(([level, label]) => `<button type="button" data-action="policy" data-value="${level}" aria-pressed="${level === state.threshold}"${can('managePolicy') && !ui.workspaceError ? '' : ' disabled'}>${level === state.threshold ? icon('check', 14) : ''}${label}</button>`).join('')}</div>
-          <small>${state.threshold === 'high' ? 'All three levels are shared automatically.' : `Approval is required for ${levelLabels[api.levels[api.levels.indexOf(state.threshold) + 1]]}.`}</small>
-        </section>
+
+    return `${heading('Privacy', 'Control what context external assistants can access and review sharing decisions.', gateway ? button('reload-workspace', 'Refresh', 'restore') : button('simulate', 'Test request', 'pulse', 'button primary'))}
+      <section class="policy-surface" aria-labelledby="policy-heading">
+        <div class="policy-copy">
+          <h2 id="policy-heading">Automatic sharing threshold</h2>
+          <p>Excerpts up to this sensitivity level can be shared with enabled assistants. Higher levels are kept local until you approve them.</p>
+          <small>${state.threshold === 'high' ? 'All sensitivity levels can be shared automatically.' : `${levelLabels[api.levels[api.levels.indexOf(state.threshold) + 1]]}-sensitivity context is kept local unless approved.`}</small>
+        </div>
+        <div class="policy-options" role="group" aria-label="Maximum level for automatic sharing">
+          ${levelOptions().map(([level, label]) => `<button type="button" data-action="policy" data-value="${level}" aria-pressed="${level === state.threshold}"${can('managePolicy') && !ui.workspaceError ? '' : ' disabled'}>${label}</button>`).join('')}
+        </div>
+      </section>
+
+      <div class="privacy-summary-row">
+        <div class="metrics" aria-label="Privacy summary">
+          <div class="metric"><span>Requests</span><strong>${new Intl.NumberFormat('en-US').format(recent.length)}</strong></div>
+          <div class="metric"><span>Shared</span><strong>${new Intl.NumberFormat('en-US').format(sharedTotal)}</strong></div>
+          <div class="metric"><span>Kept local</span><strong>${new Intl.NumberFormat('en-US').format(withheldTotal)}</strong></div>
+          <div class="metric"><span>Needs approval</span><strong>${new Intl.NumberFormat('en-US').format(pendingTotal)}</strong></div>
+        </div>
+        <label class="select-control">${icon('calendar', 15)}<select id="date-range" aria-label="Date range">${options([['7', 'Last 7 days'], ['30', 'Last 30 days']], ui.dateRange)}</select>${icon('down', 13)}</label>
       </div>
-      <section class="panel audit-panel">
-        <div class="audit-heading"><div><h2>MCP activity</h2><p>Request details, agents and decisions.</p></div><div class="audit-filters">
-          <label class="select-control"><select id="audit-agent" aria-label="Filter by agent">${options([['all', 'All agents'], ...state.agents.map(agent => [agent.id, agent.name]), ['unknown', 'Unknown agent']], ui.auditAgent)}</select>${icon('down', 13)}</label>
-          <label class="select-control"><select id="audit-actor" aria-label="Filter by person">${options([['all', 'All people'], ...actors.map(name => [name, name])], ui.auditActor)}</select>${icon('down', 13)}</label>
-          <label class="select-control">${icon('filter', 15)}<select id="audit-status" aria-label="Filter by status">${options([['all', 'All statuses'], ...Object.entries(statusLabels)], ui.auditStatus)}</select>${icon('down', 13)}</label>
-        </div></div>
-        <div class="table-scroll"><table><thead><tr><th>Request</th><th>Agent / person</th><th>Status</th><th>Time</th><th><span class="sr-only">Details</span></th></tr></thead><tbody>
-          ${filtered.length ? filtered.map(entry => `<tr>
-            <td><button type="button" class="log-link" data-action="audit" data-id="${e(entry.id)}">${e(entry.prompt)}</button><small>${plural(entry.sharedCount ?? entry.shared.length, 'section shared', 'sections shared')} · ${plural(entry.withheldCount, 'withheld', 'withheld')}</small></td>
-            <td>${e(entry.agent)}<small>${e(entry.actor)}</small></td>
-            <td><span class="badge audit-badge ${entry.status}"><span></span>${statusLabels[entry.status]}</span></td><td class="date-cell">${stamp(entry.date)}</td><td>${button('audit', '<span class="sr-only">Open details</span>', 'chevron', 'icon-button', `data-id="${e(entry.id)}"`)}</td>
-          </tr>`).join('') : '<tr><td colspan="5" class="empty">No requests match these filters.</td></tr>'}
-        </tbody></table></div>
+
+      <details class="chart-disclosure">
+        <summary>${icon('chevron', 14)} Request volume over time</summary>
+        <div class="chart-wrap">
+          <svg class="chart" viewBox="0 0 502 128" role="img" aria-label="Request volume · ${intervals.join(', ')} requests per day">${[4, 36, 68, 100].map(y => `<path d="M0 ${y}H502"></path>`).join('')}${bars}</svg>
+        </div>
+      </details>
+
+      <section aria-labelledby="activity-heading">
+        <div class="audit-section-head">
+          <h2 id="activity-heading">Sharing activity</h2>
+          <div class="audit-filters">
+            <label class="select-control"><select id="audit-agent" aria-label="Filter by assistant">${options([['all', 'All assistants'], ...state.agents.map(agent => [agent.id, agent.name]), ['unknown', 'Unknown']], ui.auditAgent)}</select>${icon('down', 13)}</label>
+            <label class="select-control"><select id="audit-actor" aria-label="Filter by person">${options([['all', 'All people'], ...actors.map(name => [name, name])], ui.auditActor)}</select>${icon('down', 13)}</label>
+            <label class="select-control"><select id="audit-status" aria-label="Filter by decision">${options([['all', 'All decisions'], ['allowed', 'Shared'], ['pending', 'Needs approval'], ['rejected', 'Kept local'], ['blocked', 'Blocked']], ui.auditStatus)}</select>${icon('down', 13)}</label>
+          </div>
+        </div>
+        <div class="table-scroll">
+          <table class="data-table">
+            <thead><tr><th>Request</th><th>Assistant</th><th>Decision</th><th>Time</th><th><span class="sr-only">Inspect</span></th></tr></thead>
+            <tbody>
+              ${filtered.length ? filtered.map(entry => {
+                const sharedCount = entry.sharedCount ?? entry.shared.length;
+                return `<tr>
+                  <td>
+                    <button type="button" class="log-link" data-action="audit" data-id="${e(entry.id)}">${e(entry.prompt)}</button>
+                    <small>${sharedCount ? `${plural(sharedCount, 'section', 'sections')} shared` : 'Nothing shared'} · ${plural(entry.withheldCount, 'section', 'sections')} kept local</small>
+                  </td>
+                  <td>${e(entry.agent)}${entry.actor && entry.actor !== '—' ? `<small>${e(entry.actor)}</small>` : ''}</td>
+                  <td><span class="badge ${e(entry.status)}"><span></span>${statusLabels[entry.status]}</span></td>
+                  <td class="date-cell">${stamp(entry.date)}</td>
+                  <td>${iconButton('audit', 'chevron', 'Inspect request', '', `data-id="${e(entry.id)}"`)}</td>
+                </tr>`;
+              }).join('') : '<tr><td colspan="5" class="empty">No requests match these filters.</td></tr>'}
+            </tbody>
+          </table>
+        </div>
       </section>`;
   }
 
   function connections() {
-    return `${heading('Connections', 'Manage MCP access for your team’s assistants.')}
-      <div class="connection-grid">${state.agents.map((agent) => `<section class="panel connector">
-        <div class="connector-top">${fileIcon({ icon: agent.id === 'claude' ? 'sparkles' : 'chat', color: agent.color })}<span class="badge ${agent.enabled ? 'low' : 'neutral'}"><span></span>${agent.enabled ? (gateway ? 'Access active' : 'Testing enabled') : (gateway ? 'Access paused' : 'Testing paused')}</span></div>
-        <h2>${e(agent.name)}</h2><p>${gateway ? (agent.lastSeenAt ? `Last request ${stamp(agent.lastSeenAt)}` : 'No requests have been recorded for this client.') : 'Test this client’s requests on the dashboard.'}</p>
-        ${button('connection', 'View setup', 'plug', 'button secondary', `data-id="${e(agent.id)}"`)}
-      </section>`).join('')}</div>
-      <section class="panel endpoint"><div>${fileIcon({ icon: 'link', color: 'purple' })}<div><h2>MCP endpoint</h2><p>${state.settings.mcp ? e(state.settings.mcp) : 'This workspace has no MCP endpoint yet.'}</p></div></div>${state.settings.mcp ? button('copy-endpoint', 'Copy endpoint', 'copy') : gateway ? '' : button('settings', 'Configure', 'settings')}</section>`;
+    return `${heading('Connections', 'Manage local MCP access for external AI assistants.')}
+      <section class="endpoint-bar" aria-label="MCP endpoint">
+        <div>
+          <h2>MCP endpoint</h2>
+          <p>${state.settings.mcp ? e(state.settings.mcp) : 'No MCP endpoint configured for this workspace.'}</p>
+        </div>
+        ${state.settings.mcp ? button('copy-endpoint', 'Copy endpoint', 'copy', 'button primary') : gateway ? '' : button('settings', 'Configure', 'settings', 'button secondary')}
+      </section>
+      <div class="connections-list">
+        ${state.agents.map(agent => `<article class="connector-row">
+          <div class="connector-info">
+            <div class="connector-title">
+              <h2>${e(agent.name)}</h2>
+              <span class="badge ${agent.enabled ? 'allowed' : 'blocked'}"><span></span>${agent.enabled ? 'Shared via policy' : 'Blocked'}</span>
+            </div>
+            <p>${gateway ? (agent.lastSeenAt ? `Last active ${stamp(agent.lastSeenAt)}` : 'No requests recorded yet.') : 'Uses your automatic sharing threshold in local tests.'}</p>
+          </div>
+          <div class="connector-controls">
+            <button type="button" role="switch" aria-checked="${agent.enabled}" aria-label="Allow MCP access for ${e(agent.name)}" class="switch" data-action="toggle-agent" data-id="${e(agent.id)}"${can('manageConnections') ? '' : ' disabled'}><span></span></button>
+            ${button('connection', 'Setup', '', 'button secondary', `data-id="${e(agent.id)}"`)}
+          </div>
+        </article>`).join('')}
+      </div>`;
   }
 
   function render(focus = false) {
+    const isWelcome = ui.page === 'welcome';
     const previousReader = $('.reader-content');
     const readerOffset = previousReader?.dataset.document === ui.fileId ? previousReader.scrollTop : 0;
-    $('#shell').classList.toggle('library-shell', ui.page === 'library');
+
+    shell.classList.toggle('welcome-mode', isWelcome);
     navigation();
-    const workspaceNotice = ui.workspaceError ? `<div class="workspace-notice" role="status"><span>${icon('info', 18)} ${e(ui.workspaceError)}${ui.checked ? ` · Updated ${stamp(ui.checked)}` : ''}</span>${actionLink('reload-workspace', 'Reload')}</div>` : '';
+
+    if (isWelcome) {
+      main.className = 'main';
+      main.innerHTML = welcomePage();
+      document.title = 'Vaultr';
+      if (focus) main.focus({ preventScroll: true });
+      return;
+    }
+
+    const workspaceNotice = ui.workspaceError ? `<div class="workspace-notice" role="status"><span>${icon('info', 16)} ${e(ui.workspaceError)}${ui.checked ? ` · Updated ${stamp(ui.checked)}` : ''}</span>${actionLink('reload-workspace', 'Reload')}</div>` : '';
     const restricted = ui.page === 'dashboard' && !can('viewActivity');
     const clearWorkspace = gateway && !state.account;
+
     main.innerHTML = workspaceNotice + (clearWorkspace
-      ? `${heading('Local workspace', ui.reading ? 'Loading workspace …' : 'Check the connection in workspace settings.', button('settings', 'Settings', 'settings'))}`
+      ? `${heading('Workspace', ui.reading ? 'Connecting to local workspace…' : 'Check the connection in workspace settings.', button('settings', 'Settings', 'settings'))}`
       : restricted
-        ? heading('MCP dashboard', 'Your role cannot view MCP activity.')
+        ? heading('Privacy', 'Your role cannot view sharing activity.')
         : { home, library, history: historyPage, dashboard, connections, file: filePage, folder: folderPage }[ui.page]());
+
     main.classList.toggle('main-library', ui.page === 'library' && !clearWorkspace);
     vault.hydrate();
     main.classList.toggle('main-start', ui.page === 'home' && !clearWorkspace);
     showChatDraft();
-    document.title = ui.page === 'home' ? 'Context Control' : `${activeFile()?.title || docById(ui.folderId)?.title || pages[ui.page]} · Context Control`;
+    document.title = ui.page === 'home' ? 'Vaultr' : `${activeFile()?.title || docById(ui.folderId)?.title || pages[ui.page]} · Vaultr`;
+
     const reader = $('.reader-content');
     if (reader) reader.scrollTop = readerOffset;
     if (focus) main.focus({ preventScroll: true });
@@ -719,7 +846,9 @@
   function resizeChatPrompt(input) {
     if (!input) return;
     input.style.height = 'auto';
-    input.style.height = `${input.scrollHeight}px`;
+    const nextHeight = Math.min(input.scrollHeight, 220);
+    input.style.height = `${nextHeight}px`;
+    input.style.overflowY = input.scrollHeight > 220 ? 'auto' : 'hidden';
   }
 
   function showChatDraft() {
@@ -735,6 +864,102 @@
     if (flow) flow.scrollTop = flow.scrollHeight;
   }
 
+  async function enterWorkspace() {
+    if (ui.transitioning || ui.page !== 'welcome') return;
+    const reducedMotion = matchMedia('(prefers-reduced-motion: reduce)').matches || typeof Element.prototype.animate !== 'function';
+    if (reducedMotion) {
+      ui.page = 'home';
+      window.history.pushState(null, '', '#home');
+      render();
+      $('#chat-input')?.focus({ preventScroll: true });
+      return;
+    }
+
+    ui.transitioning = true;
+    const welcomeMark = $('#welcome-wordmark');
+    const welcomeBody = $('#welcome-body');
+    const fromRect = welcomeMark?.getBoundingClientRect();
+
+    try {
+      if (welcomeBody) {
+        await welcomeBody.animate(
+          [
+            { opacity: 1, transform: 'translateY(0)' },
+            { opacity: 0, transform: 'translateY(-12px)' }
+          ],
+          { duration: 150, easing: 'cubic-bezier(0.22, 1, 0.36, 1)', fill: 'forwards' }
+        ).finished.catch(() => {});
+      }
+
+      ui.page = 'home';
+      window.history.pushState(null, '', '#home');
+      render();
+
+      const easing = 'cubic-bezier(0.22, 1, 0.36, 1)';
+      const duration = 270;
+      const animations = [];
+
+      const sidebarMark = $('#sidebar-wordmark');
+      if (fromRect && sidebarMark && desktopShell.matches) {
+        const toRect = sidebarMark.getBoundingClientRect();
+        const dx = Math.max(-20, Math.min(20, fromRect.left - toRect.left));
+        const dy = Math.max(-20, Math.min(20, fromRect.top - toRect.top));
+        const scale = fromRect.height && toRect.height ? Math.min(1.45, fromRect.height / toRect.height) : 1.32;
+        animations.push(
+          sidebarMark.animate(
+            [
+              { transform: `translate(${dx}px, ${dy}px) scale(${scale})` },
+              { transform: 'none' }
+            ],
+            { duration, easing }
+          ).finished.catch(() => {})
+        );
+      }
+
+      if (desktopShell.matches) {
+        for (const el of sidebarEl.querySelectorAll('.sidebar-new-chat, .primary-nav, .sidebar-bottom')) {
+          animations.push(
+            el.animate(
+              [
+                { opacity: 0, transform: 'translateX(-12px)' },
+                { opacity: 1, transform: 'none' }
+              ],
+              { duration, easing }
+            ).finished.catch(() => {})
+          );
+        }
+      }
+
+      const composer = $('#chat-form') || $('#start-frame');
+      if (composer) {
+        animations.push(
+          composer.animate(
+            [
+              { opacity: 0, transform: 'translateY(16px)' },
+              { opacity: 1, transform: 'none' }
+            ],
+            { duration, easing }
+          ).finished.catch(() => {})
+        );
+      }
+
+      const header = $('.conversation-header');
+      if (header) {
+        animations.push(
+          header.animate(
+            [{ opacity: 0 }, { opacity: 1 }],
+            { duration: 220, easing }
+          ).finished.catch(() => {})
+        );
+      }
+
+      await Promise.all(animations);
+    } finally {
+      ui.transitioning = false;
+      $('#chat-input')?.focus({ preventScroll: true });
+    }
+  }
+
   function route() {
     const hash = location.hash.slice(1);
     if (hash === 'main') return;
@@ -748,7 +973,16 @@
     if (encoded && (kind === 'file' || kind === 'folder')) {
       try { id = decodeURIComponent(encoded); } catch { id = ''; }
     }
-    const next = libraryContext ? 'library' : id ? kind : !['file', 'folder'].includes(hash) && Object.hasOwn(pages, hash) ? hash : 'home';
+    const next = !hash || hash === 'welcome'
+      ? 'welcome'
+      : libraryContext
+        ? 'library'
+        : id
+          ? kind
+          : !['file', 'folder'].includes(hash) && Object.hasOwn(pages, hash)
+            ? hash
+            : 'home';
+
     const moved = next !== ui.page || (next === 'library' && ui.libraryContext !== originalId) || (next === 'file' && id !== ui.fileId) || (next === 'folder' && id !== ui.folderId);
     if (moved) {
       stopVoice(true);
@@ -781,9 +1015,9 @@
     const node = toastNode;
     (dialog.open ? dialog : document.body).append(node);
     clearTimeout(toastTimer);
-    node.innerHTML = `${icon('info', 18)}<span>${e(text)}</span>`;
+    node.innerHTML = `<span>${e(text)}</span>`;
     node.classList.add('visible');
-    toastTimer = setTimeout(() => node.classList.remove('visible'), 3400);
+    toastTimer = setTimeout(() => node.classList.remove('visible'), 3200);
   }
 
   async function copy(text, notification = 'Copied to clipboard.') {
@@ -813,12 +1047,11 @@
     setTimeout(() => URL.revokeObjectURL(url), 1000);
   }
 
-  function modal(kind, title, detail, body, footer = '', heroIcon = '') {
+  function modal(kind, title, detail, body, footer = '') {
     ui.modal = kind;
-    dialog.className = ['document', 'audit', 'suggestion', 'collection', 'collection-review', 'file-proposal'].includes(kind) ? 'wide-dialog'
-      : ['chat-context', 'upload'].includes(kind) ? 'folder-dialog' : '';
+    dialog.className = ['document', 'audit', 'suggestion', 'collection', 'collection-review', 'file-proposal'].includes(kind) ? 'wide-dialog' : '';
     dialog.innerHTML = `<div class="dialog-top">
-      <div class="dialog-heading">${heroIcon}<div><h2 id="dialog-title">${e(title)}</h2>${detail ? `<p>${detail}</p>` : ''}</div></div>
+      <div class="dialog-heading"><h2 id="dialog-title">${e(title)}</h2>${detail ? `<p>${detail}</p>` : ''}</div>
       ${iconButton('close', 'close', 'Close')}
     </div><div class="dialog-body">${body}</div>${footer ? `<div class="dialog-footer">${footer}</div>` : ''}`;
     if (!dialog.open) dialog.showModal();
@@ -828,24 +1061,24 @@
   function chooseChatContext() {
     if (ui.page !== 'home' || ui.busy || ui.voice || ui.voicePending) return;
     const selected = docById(ui.chatSource)?.id || '';
-    modal('chat-context', 'Chat context', 'Choose what this chat can use.', `
+    modal('chat-context', 'Chat context', 'Choose what local context this conversation can use.', `
       <form id="chat-context-form">
         ${folderChoices({ legend: 'Available context', selected, full: true })}
         <p class="form-error" role="alert" hidden></p>
-      </form>`, `<button class="button primary" form="chat-context-form" type="submit">Use this context</button>`);
+      </form>`, `${button('close', 'Cancel')}<button class="button primary" form="chat-context-form" type="submit">Apply context</button>`);
     $('input[name="folder"]:checked', dialog)?.focus();
   }
 
   function newDocument() {
     ui.document = null;
-    modal('new', 'New context file', 'Create a context file or import Markdown.', `
+    modal('new', 'New context file', 'Create a Markdown context file or import one locally.', `
       <form id="new-form" class="form">
         <div class="form-row"><label>Title<input name="title" autocomplete="off" placeholder="e.g. Sales" maxlength="70" required autofocus></label><label>Sensitivity<select name="level">${options(levelOptions(), 'medium')}</select></label></div>
-        <label>Description<input name="description" placeholder="What is this file about?" maxlength="130"></label>
+        <label>Description<input name="description" placeholder="What is this context file about?" maxlength="130"></label>
         <label>Markdown<textarea name="content" rows="7" placeholder="# Sales"></textarea></label>
-        <label class="upload-button">${icon('upload', 17)} Import Markdown<input type="file" id="import-file" accept=".md,.markdown,.txt,text/markdown,text/plain"></label>
+        <label class="upload-button">${icon('upload', 16)} Import Markdown<input type="file" id="import-file" accept=".md,.markdown,.txt,text/markdown,text/plain"></label>
         <p class="form-error" role="alert" hidden></p>
-      </form>`, `${button('close', 'Cancel', '', 'button secondary')}<button class="button primary" form="new-form" type="submit">${icon('plus', 17)} Create file</button>`, fileIcon({ color: 'purple', icon: 'plus' }));
+      </form>`, `${button('close', 'Cancel')}<button class="button primary" form="new-form" type="submit">Create file</button>`);
   }
 
   const originalDependencies = message => [
@@ -869,7 +1102,7 @@
       const pending = files.filter(file => !file.trashed && file.status === 'queued');
       if (pending.length) await indexFiles(key, pending);
     } catch {
-      // The library reports storage errors when opened.
+      // Storage errors surface when opening Context.
     }
   }
 
@@ -902,18 +1135,18 @@
       return;
     }
     ui.upload = { key: historyKey, intoChat, scope, page: ui.page };
-    const title = intoChat ? 'Attach files' : 'Upload files';
-    modal('upload', title, 'Uploads stay on this device.', `
+    const title = intoChat ? 'Attach files' : 'Add files';
+    modal('upload', title, 'Files remain stored on this device.', `
       <form id="upload-form" class="attachment-form">
-        ${folder ? `<div class="upload-destination">${folderMark(folder)}<div><small>Save to</small><strong>${e(folder.title)}</strong></div><span class="destination-lock">${icon('lock', 15)}</span></div>` : `<label class="upload-target">Save to<select name="folder">${options([['', 'Inbox'], ...state.docs.map(doc => [doc.id, doc.title])], '')}</select></label>`}
+        ${folder ? `<div class="upload-destination">${folderMark(folder)}<div><small>Save to</small><strong>${e(folder.title)}</strong></div>${icon('lock', 15)}</div>` : `<label class="upload-target">Save to<select name="folder">${options([['', 'Inbox'], ...state.docs.map(doc => [doc.id, doc.title])], '')}</select></label>`}
         <label class="attachment-file-control">
           <input class="sr-only" type="file" name="files" multiple required${folder ? ' autofocus' : ''}>
-          <span class="attachment-file-tile"><span class="attachment-file-icon">${icon('upload', 20)}</span><span><strong>Choose files</strong><small>Up to ${attachments.batchLimit} files · 25 MB each</small></span>${icon('plus', 17)}</span>
+          <span class="attachment-file-tile"><span class="attachment-file-icon">${icon('upload', 18)}</span><span><strong>Choose files</strong><small>Up to ${attachments.batchLimit} files · 25 MB each</small></span>${icon('plus', 16)}</span>
         </label>
         <ul class="upload-selection" aria-label="Selected files" hidden></ul>
-        ${intoChat ? '<p class="upload-hint">Indexed files can be used in local chat.</p>' : ''}
+        ${intoChat ? '<p class="upload-hint">Indexed excerpts stay local to this device.</p>' : ''}
         <p class="form-error" role="alert" hidden></p>
-      </form>`, `${button('close', 'Cancel')}<button class="button primary" form="upload-form" type="submit">${icon('upload', 17)} ${intoChat ? 'Upload and attach' : 'Upload files'}</button>`);
+      </form>`, `${button('close', 'Cancel')}<button class="button primary" form="upload-form" type="submit">${intoChat ? 'Attach files' : 'Add files'}</button>`);
   }
 
   let fileRequest = 0;
@@ -936,7 +1169,7 @@
     render();
     try {
       const file = id === 'master'
-        ? { id, title: 'Full context', name: 'CONTEXT.md', level: api.sensitivity(state.docs), icon: 'layers', color: 'blue', content: client ? await client.exportContext() : api.wholeContext(state.docs) }
+        ? { id, title: 'Full context', name: 'CONTEXT.md', level: api.sensitivity(state.docs), content: client ? await client.exportContext() : api.wholeContext(state.docs) }
         : client ? await client.document(id) : docById(id);
       if (!file) throw new Error('This context file is unavailable.');
       if (request === fileRequest && client === gateway && (!person || person === state.account?.person.id)) ui.file = file;
@@ -951,7 +1184,7 @@
     const doc = activeFile();
     const folder = docById(ui.fileId);
     const back = libraryBack(ui.fileId === 'master' ? ':all' : folder?.id);
-    if (!doc) return `${back}<section class="panel reader-loading" role="status">${e(ui.fileError || 'Loading context file…')}</section>`;
+    if (!doc) return `${back}<section class="reader-panel reader-loading" role="status">${e(ui.fileError || 'Loading context file…')}</section>`;
     const master = doc.id === 'master';
     const evidence = evidenceForChat();
     const excerpts = evidence?.sections.filter(section => master || section.docId === doc.id) || [];
@@ -959,23 +1192,29 @@
     const reader = ui.fileView === 'raw'
       ? `<pre id="file-content" class="reader-raw">${documentTools.markText(doc.content.replace(/\r\n?/g, '\n'), 0, ranges)}</pre>`
       : `<article id="file-content" class="markdown reader-prose ${doc.content.split(/\r?\n/, 1)[0]?.trim() === `# ${doc.title}` ? 'duplicate-heading' : ''}">${markdown(doc.content, ranges)}</article>`;
+    const readerMenu = contextMenu('File actions', [
+      menuItem('copy-current', 'Copy file', 'copy'),
+      !master ? menuItem('share-selection', 'Copy selected sections', 'list') : '',
+      menuItem('download-current', 'Download Markdown', 'download')
+    ].filter(Boolean).join(''));
     return `<section class="file-page" aria-label="${e(doc.name)}">
       ${back}
       <header class="reader-head">
-        <div class="reader-identity">${fileIcon(doc, 23)}<div><h1>${e(doc.title)}</h1><span class="filename">${e(doc.name)}</span>${badge(doc.level)}</div></div>
-        ${can('writeDocuments') ? button(master ? 'master-edit' : 'edit-current', 'Edit', 'edit', 'button primary') : ''}
+        <div class="reader-identity">
+          <h1>${e(doc.title)}</h1>
+          <div class="reader-meta"><span class="filename">${e(doc.name)}</span>${badge(doc.level)}</div>
+        </div>
+        <div class="heading-actions">
+          ${can('writeDocuments') ? button(master ? 'master-edit' : 'edit-current', 'Edit', '', 'button primary') : ''}
+          ${readerMenu}
+        </div>
       </header>
       <section class="reader-panel">
         <div class="reader-toolbar">
           <div class="reader-tabs" aria-label="File view">
             ${[['preview', 'Preview'], ['raw', 'Markdown']].map(([key, name]) => `<button type="button" data-action="file-view" data-value="${key}" aria-pressed="${ui.fileView === key}">${name}</button>`).join('')}
           </div>
-          <div class="reader-utilities">
-            <details class="reader-copy"><summary class="icon-button" aria-label="Copy" title="Copy">${icon('copy', 17)}</summary><div class="reader-copy-menu">
-              ${button('copy-current', 'Copy file', 'copy', 'reader-copy-option')}${master ? '' : button('share-selection', 'Choose sections', 'list', 'reader-copy-option')}
-            </div></details>
-            ${iconButton('download-current', 'download', 'Download Markdown')}
-          </div>
+          <span class="filename">Kept local</span>
         </div>
         <div data-document="${e(doc.id)}" class="reader-content ${evidence?.active ? 'context-in-use' : 'context-settled'}">${reader}</div>
       </section>
@@ -995,15 +1234,15 @@
         <label>Description<input name="description" maxlength="130" value="${e(data.description)}"></label>
         <label>Markdown<textarea name="content" rows="14" spellcheck="false" required>${e(data.content)}</textarea></label>
         <p class="form-error" role="alert" hidden></p>
-      </form>`, `${button('close', 'Cancel')}<span class="spacer"></span><button class="button primary" form="edit-form" type="submit">${icon('check', 17)} Save</button>`, fileIcon(doc));
+      </form>`, `${button('close', 'Cancel')}<span class="spacer"></span><button class="button primary" form="edit-form" type="submit">Save changes</button>`);
   }
 
   async function withMasterContent(use) {
     if (!can('exportContext')) return;
     const client = gateway;
     try {
-      const markdown = client ? await client.exportContext() : api.wholeContext(state.docs);
-      if (client === gateway) use(markdown);
+      const text = client ? await client.exportContext() : api.wholeContext(state.docs);
+      if (client === gateway) use(text);
     } catch (error) {
       if (client === gateway) toast(error.message);
     }
@@ -1029,20 +1268,20 @@
     const doc = documents.find(candidate => candidate.id === selected);
     if (!doc) return;
     const content = drafts.get(doc.id) ?? doc.content;
-    modal('collection', 'Full context edit', 'Changes are saved to the individual files.', `
+    modal('collection', 'Edit full context', 'Changes are saved to each individual Markdown file.', `
       <div class="collection-editor">
-        <div class="collection-index" aria-label="Edit context file">
+        <div class="collection-index" aria-label="Context files">
           ${documents.map(candidate => `<button type="button" data-action="collection-file" data-id="${e(candidate.id)}" aria-pressed="${candidate.id === selected}">
-            ${fileIcon(candidate, 15)}<span><strong>${e(candidate.title)}</strong><small class="filename">${e(candidate.name)}</small></span><i data-draft-for="${e(candidate.id)}" title="Edited" ${drafts.has(candidate.id) ? '' : 'hidden'}></i>
+            <span><strong>${e(candidate.title)}</strong><small class="filename">${e(candidate.name)}</small></span><i data-draft-for="${e(candidate.id)}" title="Edited" ${drafts.has(candidate.id) ? '' : 'hidden'}></i>
           </button>`).join('')}
         </div>
         <form id="collection-form" class="form"><label>Markdown · ${e(doc.name)}<textarea name="content" id="collection-content" rows="14" spellcheck="false">${e(content)}</textarea></label>
           <p class="form-error" role="alert" hidden></p>
         </form>
       </div>`,
-      `${button('collection-ai', 'Mit KI edit', 'sparkles', 'button glass-button')}<span class="spacer"></span>
+      `${button('collection-ai', 'Edit with AI', 'sparkles', 'button secondary')}<span class="spacer"></span>
         <span class="muted" id="collection-count" aria-live="polite">${plural(drafts.size, 'edited file', 'edited files')}</span>
-        <button class="button primary" form="collection-form" type="submit" ${drafts.size ? '' : 'disabled'}>${icon('check', 17)} Save changes</button>`);
+        <button class="button primary" form="collection-form" type="submit" ${drafts.size ? '' : 'disabled'}>Save changes</button>`);
   }
 
   function updateCollectionDraft(content) {
@@ -1062,28 +1301,28 @@
     if (!collection) return;
     const runtime = state.settings.runtime;
     const supported = runtime || !gateway;
-    modal('collection-ai', 'Edit full context with AI', `CONTEXT.md · ${plural(collection.documents.length, 'file', 'files')}`, `
+    modal('collection-ai', 'Organise context with AI', `CONTEXT.md · ${plural(collection.documents.length, 'file', 'files')}`, `
       <form class="form" id="collection-ai-form">
-        <p class="dialog-intro">${runtime ? 'The local AI service receives the files as a collection. Review each proposed edit before applying it.' : gateway ? 'Set up a local AI endpoint in workspace settings to edit with AI.' : 'Local cleanup removes consecutive duplicate lines and extra blank lines.'}</p>
+        <p class="dialog-intro">${runtime ? 'The local AI service receives your files locally. Review every proposed edit before applying.' : gateway ? 'Configure a local AI endpoint in Settings to organise with AI.' : 'Local cleanup removes consecutive duplicate lines and extra blank lines.'}</p>
         ${supported ? `<label>Instruction<textarea name="instruction" rows="4" required ${runtime ? '' : 'readonly'}>${e(collection.instruction || 'Organise the full context and remove duplicate statements. Keep content assigned to its original files.')}</textarea></label>` : ''}
         <p class="form-error" role="alert" hidden></p>
-      </form>`, `${button('collection-edit', 'Back to editing')}<span class="spacer"></span>
-        ${supported ? `<button class="button primary" form="collection-ai-form" type="submit">${icon('sparkles', 17)} Generate proposal</button>` : ''}`);
+      </form>`, `${button('collection-edit', 'Back')}<span class="spacer"></span>
+        ${supported ? `<button class="button primary" form="collection-ai-form" type="submit">Generate proposal</button>` : ''}`);
   }
 
   function collectionReview() {
     const collection = ui.collection;
     if (!collection?.proposals) return;
     const { proposals, drafts, documents } = collection;
-    const changed = documents.filter(doc => proposals.has(doc.id));
-    const selected = changed.find(doc => doc.id === collection.reviewing) ?? changed[0];
+    const changedDocs = documents.filter(doc => proposals.has(doc.id));
+    const selected = changedDocs.find(doc => doc.id === collection.reviewing) ?? changedDocs[0];
     if (selected) collection.reviewing = selected.id;
-    modal('collection-review', 'Review changes', plural(changed.length, 'file with a proposal', 'files with proposals'), selected ? `
-      <div class="form"><label>file<select id="collection-review-file">${options(changed.map(doc => [doc.id, doc.name]), selected.id)}</select></label></div>
+    modal('collection-review', 'Review changes', plural(changedDocs.length, 'file with a proposal', 'files with proposals'), selected ? `
+      <div class="form"><label>File<select id="collection-review-file">${options(changedDocs.map(doc => [doc.id, doc.name]), selected.id)}</select></label></div>
       <div class="compare"><div><h3>Current draft</h3><pre>${e(drafts.get(selected.id) ?? selected.content)}</pre></div>
         <div><h3>Proposal</h3><pre>${e(proposals.get(selected.id))}</pre></div></div>` :
         '<p class="dialog-intro">There are no proposed changes for these files.</p>',
-      `${button('collection-edit', 'Back to editing')}<span class="spacer"></span>
+      `${button('collection-edit', 'Back')}<span class="spacer"></span>
       ${selected ? button('collection-accept', 'Apply to draft', 'check', 'button primary') : ''}`);
   }
 
@@ -1128,13 +1367,13 @@
     if (!doc || doc.id === 'master') return;
     const parts = api.sections(doc);
     ui.share = { doc, parts: parts.length ? parts : [{ heading: doc.title, text: doc.content }] };
-    modal('share', 'Share an excerpt', `${e(doc.name)} · Sensitivity ${levelLabels[doc.level]}`, `<form class="form share-form" id="share-form">
-      <fieldset><legend>Choose sections</legend>
+    modal('share', 'Copy selected sections', `${e(doc.name)} · Sensitivity ${levelLabels[doc.level]}`, `<form class="form share-form" id="share-form">
+      <fieldset><legend>Sections</legend>
         ${ui.share.parts.map((part, index) => `<label class="share-option"><input type="checkbox" name="part" value="${index}"><span>${e(part.heading)}</span></label>`).join('')}
       </fieldset>
       <label>Format<select name="format">${options([['text', 'Plain text'], ['markdown', 'Markdown']], 'text')}</select></label>
-      <label>Preview<textarea id="share-preview" rows="7" readonly placeholder="Choose the sections you want to copy."></textarea></label>
-    </form>`, `${button('close', 'Back to file')}<span class="spacer"></span><button class="button primary" form="share-form" type="submit" disabled>${icon('copy', 17)} Copy excerpt</button>`);
+      <label>Preview<textarea id="share-preview" rows="7" readonly placeholder="Select sections above to preview."></textarea></label>
+    </form>`, `${button('close', 'Cancel')}<span class="spacer"></span><button class="button primary" form="share-form" type="submit" disabled>Copy excerpt</button>`);
   }
 
   function sharePreview(form) {
@@ -1151,8 +1390,8 @@
   }
 
   function searchModal() {
-    modal('search', 'Search context', '', `<label class="search-field">${icon('search', 20)}<input type="search" id="search-input" placeholder="Filename, topic or content" autocomplete="off" autofocus aria-label="Filename, topic or content"></label><div class="search-results" id="search-results" aria-live="polite">${renderSearchResults(state.docs)}</div>`);
-    $('#search-input').focus();
+    modal('search', 'Search context', '', `<label class="search-field">${icon('search', 18)}<input type="search" id="search-input" placeholder="Search files, topics, or passages..." autocomplete="off" autofocus aria-label="Search files, topics, or passages"></label><div class="search-results" id="search-results" aria-live="polite">${renderSearchResults(state.docs)}</div>`);
+    $('#search-input')?.focus();
   }
 
   let searchTimer;
@@ -1165,7 +1404,7 @@
       return;
     }
     const client = gateway;
-    target.innerHTML = '<p class="dialog-intro" role="status">Searching the workspace…</p>';
+    target.innerHTML = '<p class="dialog-intro" role="status">Searching local workspace…</p>';
     searchTimer = setTimeout(async () => {
       try {
         const matches = await client.search(query);
@@ -1186,14 +1425,14 @@
   }
 
   function renderSearchResults(docs) {
-    return docs.length ? docs.map(doc => `<button type="button" class="search-result" data-action="open" data-id="${e(doc.id)}">${fileIcon(doc, 18)}<span><strong>${e(doc.title)}</strong><small>${e(doc.name)}</small></span>${icon('chevron', 15)}</button>`).join('') : '<div class="empty">No matching context files.</div>';
+    return docs.length ? docs.map(doc => `<button type="button" class="search-result" data-action="open" data-id="${e(doc.id)}">${icon('file', 16)}<span><strong>${e(doc.title)}</strong><small>${e(doc.name)}</small></span>${icon('chevron', 15)}</button>`).join('') : '<div class="empty">No matching context files.</div>';
   }
 
   function updatesModal() {
     modal('updates', 'Update suggestions', 'Review proposed changes before applying them.', state.suggestions.length ? state.suggestions.map(suggestion => `
       <button type="button" class="search-result suggestion-row" data-action="review-update" data-id="${e(suggestion.id)}">
-        ${fileIcon({ icon: 'sparkles', color: 'purple' }, 19)}<span><strong>${e(suggestion.title)}</strong><small>${e(docById(suggestion.docId)?.name || '')}</small></span>${icon('chevron', 15)}
-      </button>`).join('') : '<div class="empty">No pending update suggestions.</div>', '', fileIcon({ color: 'purple', icon: 'sparkles' }));
+        ${icon('sparkles', 16)}<span><strong>${e(suggestion.title)}</strong><small>${e(docById(suggestion.docId)?.name || '')}</small></span>${icon('chevron', 15)}
+      </button>`).join('') : '<div class="empty">No pending update suggestions.</div>');
   }
 
   function reviewUpdate(suggestion) {
@@ -1201,62 +1440,66 @@
     ui.suggestion = suggestion;
     const doc = docById(suggestion.docId);
     const stale = gateway ? doc?.version !== suggestion.documentVersion : doc?.content !== suggestion.original;
-    modal('suggestion', suggestion.title, `${e(doc?.name || '')}${gateway ? '' : ' · Sample suggestion'}`, `
+    modal('suggestion', suggestion.title, `${e(doc?.name || '')}${gateway ? '' : ' · Suggested update'}`, `
       <p class="dialog-intro">${e(suggestion.instruction)}</p>
       ${stale ? '<p class="inline-error">The file changed after this proposal. Open the current file to apply the change manually.</p>' : ''}
       <div class="compare"><div><h3>${stale ? 'Previous version' : 'Current'}</h3><pre>${e(gateway ? suggestion.original : doc?.content || '')}</pre></div><div><h3>Proposal</h3><pre>${e(suggestion.proposed)}</pre></div></div>`,
-      `${button('updates', 'Back to overview', '', 'button secondary')}<span class="spacer"></span>${can('writeDocuments') ? `${button('dismiss-update', 'Discard', '', 'button secondary', `data-id="${e(suggestion.id)}"`)}${button('apply-update', 'Apply', 'check', 'button primary', `data-id="${e(suggestion.id)}" ${stale ? 'disabled' : ''}`)}` : ''}`);
+      `${button('updates', 'Back', '', 'button secondary')}<span class="spacer"></span>${can('writeDocuments') ? `${button('dismiss-update', 'Discard', '', 'button secondary', `data-id="${e(suggestion.id)}"`)}${button('apply-update', 'Apply', 'check', 'button primary', `data-id="${e(suggestion.id)}" ${stale ? 'disabled' : ''}`)}` : ''}`);
   }
 
   function auditDetail(entry) {
     if (!entry) return;
     ui.inspectedActivity = entry;
     const excerpts = pieces => pieces.map(piece => `<div class="excerpt"><div><strong>${e(piece.heading)}</strong>${badge(piece.level)}</div><span class="filename">${e(piece.name)}</span><div class="markdown">${markdown(piece.text)}</div></div>`).join('');
-    modal('audit', 'MCP request details', `${e(entry.agent)} · ${e(entry.actor)} · ${stamp(entry.date)}`, `
-      <div class="request-summary"><span class="badge audit-badge ${entry.status}"><span></span>${statusLabels[entry.status]}</span><p>${e(entry.prompt)}</p><small>Automatic sharing for this request was set to <strong>${levelLabels[entry.threshold]}</strong>.</small></div>
-      ${entry.reason ? `<p class="notice">${icon('info', 17)}${e(entry.reason)}</p>` : ''}
-      <h3>Shared context</h3>${entry.shared.length ? excerpts(entry.shared) : '<p class="muted">No sections have been shared for this request.</p>'}
-      ${entry.pending.length ? `<h3>${entry.status === 'pending' ? 'Awaiting approval' : 'Rejected sections'}</h3>
-        <p class="muted">These sections exceed the automatic sharing level.</p>${excerpts(entry.pending)}` : ''}
+    modal('audit', 'Privacy decision details', `${e(entry.agent)}${entry.actor && entry.actor !== '—' ? ` · ${e(entry.actor)}` : ''} · ${stamp(entry.date)}`, `
+      <div class="request-summary">
+        <span class="badge ${e(entry.status)}"><span></span>${statusLabels[entry.status]}</span>
+        <p>${e(entry.prompt)}</p>
+        <small>Automatic sharing policy at request time: <strong>${levelLabels[entry.threshold]}</strong>.</small>
+      </div>
+      ${entry.reason ? `<p class="notice">${icon('info', 15)} ${e(entry.reason)}</p>` : ''}
+      <h3>Shared</h3>${entry.shared.length ? excerpts(entry.shared) : '<p class="muted">No context was shared for this request.</p>'}
+      ${entry.pending.length ? `<h3>${entry.status === 'pending' ? 'Needs approval' : 'Kept local'}</h3>
+        <p class="muted">These excerpts exceed the automatic sharing threshold.</p>${excerpts(entry.pending)}` : ''}
       ${entry.withheldCount ? `
-        <details class="withheld-details"><summary>${icon('shield', 17)}${plural(entry.withheldCount, 'section', 'sections')} withheld</summary>
+        <details class="withheld-details"><summary>${icon('shield', 15)} ${plural(entry.withheldCount, 'section', 'sections')} kept local</summary>
           ${entry.reason ? `<p>${e(entry.reason)}</p>` : ''}
           ${entry.withheldFiles?.length ? `<ul>${entry.withheldFiles.map(item => `<li><span class="filename">${e(item.name)}</span><span>${plural(item.total, 'section', 'sections')}${!entry.reason ? ` · ${[
-            item.total - item.needsApproval ? `${item.total - item.needsApproval} skipped` : '',
-            item.needsApproval ? `${item.needsApproval} ${entry.status === 'rejected' ? 'rejected' : 'require approval'}` : ''
+            item.total - item.needsApproval ? `${item.total - item.needsApproval} kept local` : '',
+            item.needsApproval ? `${item.needsApproval} ${entry.status === 'rejected' ? 'blocked' : 'awaiting approval'}` : ''
           ].filter(Boolean).join(', ')}` : ''}</span></li>`).join('')}</ul>` : ''}
         </details>` : ''}`,
-      entry.status === 'pending' && can('reviewRequests') ? `${button('close', 'Close')}<span class="spacer"></span>${button('decision', 'Reject', '', 'button secondary', `data-id="${e(entry.id)}" data-value="rejected"`)}${button('decision', 'Approve once', 'check', 'button primary', `data-id="${e(entry.id)}" data-value="approved"`)}` : button('close', 'Close'),
-      fileIcon({ color: 'purple', icon: 'pulse' }));
+      entry.status === 'pending' && can('reviewRequests')
+        ? `${button('close', 'Close')}<span class="spacer"></span>${button('decision', 'Keep local', '', 'button secondary', `data-id="${e(entry.id)}" data-value="rejected"`)}${button('decision', 'Share once', 'check', 'button primary', `data-id="${e(entry.id)}" data-value="approved"`)}`
+        : button('close', 'Close'));
   }
 
   function simulateModal() {
-    modal('simulate', 'Test an MCP request', 'Preview how your sharing policy would respond.', `<form id="simulate-form" class="form">
-      <div class="form-row"><label>Agent<select name="agent">${options([...state.agents.map(agent => [agent.id, agent.name]), ['unknown', 'Unknown agent']], 'chatgpt')}</select></label><label>Team member<input name="actor" placeholder="Name from the selected client"></label></div>
-      <label>What is the agent asking?<textarea name="prompt" rows="4" required placeholder="e.g. What are our current business goals?"></textarea></label>
-      <p class="notice">${icon('shield', 17)} Automatic sharing up to <strong>${levelLabels[state.threshold]}</strong>.</p><p class="form-error" role="alert" hidden></p>
-    </form>`, `${button('close', 'Cancel')}<button class="button primary" form="simulate-form" type="submit">${icon('pulse', 17)} Run request</button>`);
+    modal('simulate', 'Test privacy policy', 'Simulate an incoming MCP request against your local context.', `<form id="simulate-form" class="form">
+      <div class="form-row"><label>Assistant<select name="agent">${options([...state.agents.map(agent => [agent.id, agent.name]), ['unknown', 'Unknown assistant']], 'chatgpt')}</select></label><label>Person<input name="actor" placeholder="Optional"></label></div>
+      <label>Request prompt<textarea name="prompt" rows="4" required placeholder="e.g. What are our current business goals?"></textarea></label>
+      <p class="notice">${icon('shield', 15)} Automatic sharing threshold: <strong>${levelLabels[state.threshold]}</strong>.</p><p class="form-error" role="alert" hidden></p>
+    </form>`, `${button('close', 'Cancel')}<button class="button primary" form="simulate-form" type="submit">Run test</button>`);
   }
 
   function settingsModal() {
-    modal('settings', 'Workspace settings', 'Context Control', `<form class="form" id="settings-form">
-      <label>Local workspace API<input name="backend" type="url" value="${e(preferences.backend)}" placeholder="http://127.0.0.1:8765/api/context-control/v1"><small>Connect file storage, MCP activity and approvals. Leave blank to work in this browser.</small></label>
-      <label>Local AI endpoint<input name="runtime" type="url" value="${e(preferences.runtime)}" placeholder="http://127.0.0.1:8765"><small>Used for chat, Markdown edits and optional transcription.</small></label>
-      ${gateway ? '' : `<label>MCP endpoint<input name="mcp" type="url" value="${e(demo.settings.mcp)}" placeholder="https://mcp.example.com"><small>A connected workspace provides its own endpoint.</small></label>`}
+    modal('settings', 'Settings', 'Local services & privacy configuration', `<form class="form" id="settings-form">
+      <label>Local workspace API<input name="backend" type="url" value="${e(preferences.backend)}" placeholder="http://127.0.0.1:8765/api/context-control/v1"><small>Connect local workspace storage, MCP activity, and approvals. Leave blank for standalone browser storage.</small></label>
+      <label>Local AI endpoint<input name="runtime" type="url" value="${e(preferences.runtime)}" placeholder="http://127.0.0.1:8765"><small>Loopback model endpoint for local answers, Markdown edits, and transcription.</small></label>
+      ${gateway ? '' : `<label>MCP endpoint<input name="mcp" type="url" value="${e(demo.settings.mcp)}" placeholder="http://127.0.0.1:8001/mcp"><small>Displayed on Connections so you can configure MCP clients.</small></label>`}
       <p class="form-error" role="alert" hidden></p>
-    </form>`, `${button('close', 'Close')}<button class="button primary" form="settings-form" type="submit">${icon('check', 17)} Save</button>`, fileIcon({ color: 'purple', icon: 'settings' }));
+    </form>`, `${button('close', 'Cancel')}<button class="button primary" form="settings-form" type="submit">Save settings</button>`);
   }
 
   function connectionModal(agent) {
     if (!agent) return;
     const endpoint = agent.endpoint || state.settings.mcp;
-    const label = gateway ? 'MCP access' : 'Local request testing';
-    modal('connection', `Connect ${agent.name}`, 'MCP setup', `
-      <div class="form"><p class="dialog-intro">Enter the workspace MCP endpoint in your client.</p>
+    const label = gateway ? 'Allow MCP access' : 'Allow in local policy tests';
+    modal('connection', `${agent.name} setup`, 'MCP client configuration', `
+      <div class="form"><p class="dialog-intro">Add your local Vaultr MCP endpoint to ${e(agent.name)}.</p>
       <label>MCP endpoint<input readonly value="${e(endpoint)}" placeholder="No endpoint configured"></label>
-      <div class="switch-row"><span>${label} for ${e(agent.name)}</span><button type="button" role="switch" aria-checked="${agent.enabled}" aria-label="${label} for ${e(agent.name)}" class="switch" data-action="toggle-agent" data-id="${e(agent.id)}"${can('manageConnections') ? '' : ' disabled'}><span></span></button></div></div>`,
-      `${gateway ? '' : button('settings', 'Settings', 'settings')}${endpoint ? button('copy-endpoint', 'Copy endpoint', 'copy', 'button primary', `data-id="${e(agent.id)}"`) : ''}`,
-      fileIcon({ color: agent.color, icon: 'plug' }));
+      <div class="switch-row"><span>${label}</span><button type="button" role="switch" aria-checked="${agent.enabled}" aria-label="${label} for ${e(agent.name)}" class="switch" data-action="toggle-agent" data-id="${e(agent.id)}"${can('manageConnections') ? '' : ' disabled'}><span></span></button></div></div>`,
+      `${button('close', 'Close')}${!gateway ? button('settings', 'Settings', '', 'button secondary') : ''}${endpoint ? button('copy-endpoint', 'Copy endpoint', 'copy', 'button primary', `data-id="${e(agent.id)}"`) : ''}`);
   }
 
   function formError(form, message) {
@@ -1282,16 +1525,21 @@
   }
 
   function setMenu(open, restore = false) {
-    if (ui.page === 'library' && desktopLibrary.matches) open = false;
-    if (ui.menuOpen === open && !restore) return;
+    if (desktopShell.matches || ui.page === 'welcome') open = false;
+    if (ui.menuOpen === open && !restore) {
+      sidebarEl.inert = ui.page === 'welcome' || (!desktopShell.matches && !open);
+      $('.workspace').inert = open;
+      return;
+    }
     ui.menuOpen = open;
-    $('#shell').classList.toggle('navigation-open', open);
-    $('#sidebar').inert = !open && !(ui.page === 'library' && desktopLibrary.matches);
+    shell.classList.toggle('navigation-open', open);
+    sidebarEl.inert = ui.page === 'welcome' || (!desktopShell.matches && !open);
     $('.workspace').inert = open;
     const toggle = $('#edge-menu');
+    toggle.innerHTML = icon(open ? 'close' : 'menu', 18);
     toggle.setAttribute('aria-expanded', String(open));
     toggle.setAttribute('aria-label', open ? 'Close menu' : 'Open menu');
-    if (open) $('.nav-item[aria-current="page"]', $('#sidebar'))?.focus();
+    if (open) $('.nav-item[aria-current="page"]', sidebarEl)?.focus();
     else if (restore) toggle.focus();
   }
 
@@ -1309,19 +1557,41 @@
     const composer = $('#chat-form');
     if (!previous || typeof composer?.animate !== 'function') return Promise.resolve();
     const current = composer.getBoundingClientRect();
-    const options = { duration: 340, easing: 'cubic-bezier(.22,.73,.15,1)' };
-    $('.start-transcript')?.animate([{ opacity: 0, transform: 'translateY(6px)' }, { opacity: 1, transform: 'none' }], options);
+    const animOptions = { duration: 340, easing: 'cubic-bezier(0.22, 1, 0.36, 1)' };
+    $('.start-transcript')?.animate([{ opacity: 0, transform: 'translateY(8px)' }, { opacity: 1, transform: 'none' }], animOptions);
     return composer.animate([
       { transform: `translate(${previous.x - current.x}px, ${previous.y - current.y}px)` },
       { transform: 'none' }
-    ], options).finished.catch(() => {});
+    ], animOptions).finished.catch(() => {});
   }
 
   const actions = {
     ...vault.actions,
+    'get-started': () => void enterWorkspace(),
     'vault-back-folder': ({ id }) => { if (id) vault.selectFolder(id); },
     'toggle-menu': () => setMenu(!ui.menuOpen, ui.menuOpen),
     'close-menu': () => setMenu(false, true),
+    'sidebar-new-chat': () => {
+      if (ui.busy) { toast('Wait for the current reply.'); return; }
+      stopVoice(true);
+      if (ui.page === 'home') {
+        actions['new-chat']();
+        return;
+      }
+      const scope = ui.chatSource;
+      const previousId = ui.homeThreads.get(scope);
+      const previous = history.threads.find(item => item.id === previousId && item.scope === scope);
+      if (previous?.messages.length && !previous.closedAt) finishThread(previous);
+      const fresh = chats.create(history, scope, scope ? docById(scope)?.name || scope : 'Full context');
+      ui.homeThreads.set(scope, fresh.id);
+      ui.chatDraft = '';
+      ui.chatAttachments = [];
+      ui.chatError = '';
+      ui.evidence = null;
+      rememberChats();
+      location.hash = 'home';
+      requestAnimationFrame(() => $('#chat-input')?.focus({ preventScroll: true }));
+    },
     'fresh-home': () => actions['new-chat'](),
     'chat-context': chooseChatContext,
     'chat-upload': () => uploadFiles(true),
@@ -1344,14 +1614,10 @@
         if (key === historyKey) toast(error.message);
       }
     },
-    'starter-question': ({ value }) => {
-      ui.chatDraft = value;
-      showChatDraft()?.focus();
-    },
     new: () => { if (can('writeDocuments')) newDocument(); },
     master: () => openDocument('master'),
-    'copy-master': () => withMasterContent(markdown => copy(markdown, 'Full context copied.')),
-    'download-master': () => withMasterContent(markdown => download(markdown, 'CONTEXT.md')),
+    'copy-master': () => withMasterContent(text => copy(text, 'Full context copied.')),
+    'download-master': () => withMasterContent(text => download(text, 'CONTEXT.md')),
     'master-edit': () => openCollection(),
     'master-ai': () => openCollection(true),
     'collection-edit': collectionEditor,
@@ -1380,7 +1646,7 @@
     'share-selection': shareModal,
     'copy-answer': ({ value }) => {
       const message = currentChat()?.messages[Number(value)];
-      if (message?.role === 'assistant') copy(message.text, 'Antwort kopiert.');
+      if (message?.role === 'assistant') copy(message.text, 'Answer copied.');
     },
     'file-view': ({ value }) => {
       ui.fileView = value === 'raw' ? 'raw' : 'preview';
@@ -1393,8 +1659,6 @@
     'copy-current': () => {
       const doc = activeFile();
       if (doc) copy(doc.content);
-      const menu = $('.reader-copy');
-      if (menu) menu.open = false;
     },
     'download-current': () => {
       const doc = activeFile();
@@ -1405,7 +1669,7 @@
       if (!gateway || !can('writeDocuments')) return;
       writeWorkspace(client => client.checkSources(), () => {
         render();
-        toast('Source review requested.');
+        toast('Source freshness check requested.');
       });
     },
     search: searchModal,
@@ -1433,7 +1697,7 @@
         if (ui.fileId === file.id) ui.file = updated;
         if (dialog.open && ui.modal === 'file-proposal') dialog.close();
         render();
-        toast('Edit saved to the file.');
+        toast('Edit saved.');
       };
       const values = { title: file.title, description: file.description, level: file.level, content: proposal.after };
       if (gateway) {
@@ -1524,6 +1788,17 @@
         else location.hash = 'home';
       }
     },
+    'delete-thread': ({ id }) => {
+      if (ui.busy && ui.busyThread === id) { toast('Wait for the current reply.'); return; }
+      history.threads = history.threads.filter(item => item.id !== id);
+      history.active = history.active.filter(item => item.id !== id);
+      for (const [scope, activeId] of ui.homeThreads.entries()) {
+        if (activeId === id) ui.homeThreads.delete(scope);
+      }
+      rememberChats();
+      render();
+      toast('Conversation deleted.');
+    },
     'capture-thread': ({ id }) => {
       if (!can('writeDocuments')) { toast('You need permission to edit the destination file.'); return; }
       const thread = history.threads.find(item => item.id === id);
@@ -1572,14 +1847,14 @@
     'install-voice': installVoice,
     policy: ({ value }) => {
       if (!can('managePolicy') || !api.levels.includes(value) || value === state.threshold) return;
-      const success = () => { renderAndRefocus('policy', value); toast('Sharing policy saved for new requests.'); };
+      const success = () => { renderAndRefocus('policy', value); toast('Sharing policy updated.'); };
       if (gateway) writeWorkspace(client => client.setPolicy(value, state.policyVersion), success);
       else { state.threshold = value; changed(); success(); }
     },
     simulate: () => { if (!gateway) simulateModal(); },
     audit: ({ id }) => {
       if (!can('viewActivity')) return;
-      if (gateway) loadResource('MCP request details', client => client.activity(id), auditDetail);
+      if (gateway) loadResource('Privacy decision details', client => client.activity(id), auditDetail);
       else auditDetail(state.audit.find(entry => entry.id === id));
     },
     decision: ({ id, value }) => {
@@ -1590,7 +1865,7 @@
         writeWorkspace(client => client.decideActivity(id, entry.version, value), () => {
           render();
           if (dialog.open && ui.inspectedActivity === entry) actions.audit({ id });
-          toast(value === 'approved' ? 'Approval recorded.' : 'Rejection recorded.');
+          toast(value === 'approved' ? 'Shared once.' : 'Kept local.');
         });
         return;
       }
@@ -1604,7 +1879,7 @@
         entry.pending = [];
       }
       changed(); render(); auditDetail(entry);
-      toast(value === 'approved' ? 'Sections approved for this request.' : 'Request rejected.');
+      toast(value === 'approved' ? 'Shared for this request.' : 'Kept local.');
     },
     settings: settingsModal,
     connection: ({ id }) => connectionModal(state.agents.find(agent => agent.id === id)),
@@ -1646,7 +1921,7 @@
         if (capture.key !== historyKey) return;
         if (dialog.open && ui.capture === capture) dialog.close();
         render();
-        toast(count ? `Saved to ${plural(count, 'Markdown file', 'Markdown files')}.` : 'This chat note is already in the destination file.');
+        toast(count ? `Saved to ${plural(count, 'context file', 'context files')}.` : 'This note is already saved.');
       } catch (error) {
         if (form.isConnected && dialog.open) formError(form, error.message);
       } finally {
@@ -1698,11 +1973,11 @@
         }, error => { if (form.isConnected && dialog.open) formError(form, error.message); });
         return;
       }
-      const base = values.title.toUpperCase().normalize('NFD').replace(/\p{Diacritic}/gu, '').replace(/[^A-Z0-9]+/g, '-').replace(/^-|-$/g, '') || 'KONTEXT';
+      const base = values.title.toUpperCase().normalize('NFD').replace(/\p{Diacritic}/gu, '').replace(/[^A-Z0-9]+/g, '-').replace(/^-|-$/g, '') || 'CONTEXT';
       const names = new Set(['CONTEXT.md', ...state.docs.map(doc => doc.name)]);
       let name = `${base}.md`;
       for (let suffix = 2; names.has(name); suffix += 1) name = `${base}-${suffix}.md`;
-      const doc = { id: api.id(), icon: 'file', color: 'purple', name, terms: [], ...values, updated: api.now() };
+      const doc = { id: api.id(), icon: 'file', color: 'slate', name, terms: [], ...values, updated: api.now() };
       state.docs.unshift(doc);
       ui.sensitivity = 'all';
       changed(); render(); openDocument(doc.id); toast('Context file created.');
@@ -1802,7 +2077,7 @@
       dialog.close();
       render();
       ($('#chat-source') || main).focus({ preventScroll: true });
-      if (previous > ui.chatAttachments.length) toast('Files from other folders were left in their folders.');
+      if (previous > ui.chatAttachments.length) toast('Files from other categories remain in their folders.');
     },
     'upload-form': async (form) => {
       const upload = ui.upload;
@@ -1855,7 +2130,7 @@
       }
       const edit = file && (ui.editMode || documentTools.isEditRequest(prompt));
       if (edit && attached.length) {
-        toast('Remove attachments to send a Markdown edit request. The uploaded files stay in their folder.');
+        toast('Remove attachments to send a Markdown edit request. Uploaded files stay in their folder.');
         return;
       }
       if (edit && !can('writeDocuments')) {
@@ -1888,7 +2163,7 @@
       ui.evidence = null;
       ui.busy = true;
       ui.busyThread = thread.id;
-      ui.busyLabel = edit ? 'Preparing an edit…' : 'Finding relevant sections…';
+      ui.busyLabel = edit ? 'Preparing edit…' : 'Searching local context…';
       const entrance = firstAtHome ? beginConversation() : (repaintChat(), Promise.resolve());
       let evidence;
       try {
@@ -1903,7 +2178,7 @@
             chats.append(thread, { role: 'assistant', demo: !runtime, text: 'The proposal matches the current file.', scope });
           } else {
             ui.proposals.set(file.id, { before: file.content, after, version: file.version || file.updated });
-            chats.append(thread, { role: 'assistant', demo: !runtime, text: 'I have prepared an edit for this file.', scope });
+            chats.append(thread, { role: 'assistant', demo: !runtime, text: 'I have prepared an edit proposal for this file.', scope });
           }
           return;
         }
@@ -1936,7 +2211,7 @@
         ])];
         const excerpts = uploadedContext.map(({ originalId, ...section }) => section);
         evidence = startEvidence(thread, [...excerpts, ...context]);
-        ui.busyLabel = 'Writing the reply…';
+        ui.busyLabel = 'Generating response…';
         repaintChat(true);
         const unread = attached.length - usedAttachments.size;
         const note = unread ? `${plural(unread, 'attachment has', 'attachments have')} no context available for this chat.` : '';
@@ -1980,10 +2255,10 @@
     if (scope) scope.disabled = Boolean(ui.busy || ui.voice || ui.voicePending);
     if (control) {
       control.classList.toggle('recording', !!ui.voice);
-      const name = ui.voice ? 'Stop recording' : 'Dictate locally';
+      const name = ui.voice ? 'Stop dictation' : 'Dictate locally';
       control.setAttribute('aria-label', name);
       control.title = name;
-      control.innerHTML = icon(ui.voice ? 'square' : 'micro');
+      control.innerHTML = icon(ui.voice ? 'square' : 'micro', 18);
     }
   }
 
@@ -2071,9 +2346,8 @@
       } else {
         const install = ['downloadable', 'downloading'].includes(availability) && typeof Speech?.install === 'function';
         modal('voice', 'Local dictation', '', `
-          <p class="dialog-intro">${install ? 'Local dictation needs an English language pack. Use the install button to download it.' : 'Local dictation requires an installed English language pack or a local transcription service.'}</p>`,
-          `${button('settings', 'Set up local service', 'settings')}${install ? button('install-voice', 'Install language pack', 'download', 'button primary') : ''}`,
-          fileIcon({ color: 'purple', icon: 'micro' }));
+          <p class="dialog-intro">${install ? 'Local dictation requires an English language pack. Download it locally to continue.' : 'Local dictation requires an installed English language pack or a local transcription service.'}</p>`,
+          `${button('close', 'Close')}${button('settings', 'Configure local service', '', 'button secondary')}${install ? button('install-voice', 'Install language pack', 'download', 'button primary') : ''}`);
       }
     } catch {
       if (ui.voiceCheck === request) { ui.voice = null; toast('The microphone could not start. Check your browser permissions.'); }
@@ -2105,6 +2379,7 @@
 
   const clearDropHighlights = () => {
     $('.vault-drop')?.classList.remove('dragging');
+    $('.vault-explorer')?.classList.remove('dragging');
     for (const node of document.querySelectorAll('.drop-target')) node.classList.remove('drop-target');
   };
 
@@ -2113,7 +2388,7 @@
     event.preventDefault();
     const dropCard = event.target.closest('[data-drop-folder]');
     const target = dropCard || event.target.closest('.vault-drop, .vault-explorer, .start-page');
-    const allowed = target && !dialog.open && can('writeDocuments') && (ui.page === 'home' || dropCard || $('.vault-drop'));
+    const allowed = target && !dialog.open && can('writeDocuments') && (ui.page === 'home' || dropCard || ui.page === 'library');
     event.dataTransfer.dropEffect = allowed ? 'copy' : 'none';
     for (const node of document.querySelectorAll('.drop-target')) {
       if (node !== dropCard) node.classList.remove('drop-target');
@@ -2121,13 +2396,16 @@
     if (dropCard && allowed) {
       dropCard.classList.add('drop-target');
       $('.vault-drop')?.classList.remove('dragging');
+      $('.vault-explorer')?.classList.remove('dragging');
     } else {
-      $('.vault-drop')?.classList.toggle('dragging', Boolean(allowed && ui.page === 'library'));
+      const inLibrary = Boolean(allowed && ui.page === 'library');
+      $('.vault-drop')?.classList.toggle('dragging', inLibrary);
+      $('.vault-explorer')?.classList.toggle('dragging', inLibrary);
     }
   });
 
   document.addEventListener('dragleave', event => {
-    if (!event.relatedTarget || !event.relatedTarget.closest?.('.vault-page')) clearDropHighlights();
+    if (!event.relatedTarget || !event.relatedTarget.closest?.('.vault-page, .start-page')) clearDropHighlights();
   });
 
   document.addEventListener('drop', event => {
@@ -2139,7 +2417,7 @@
     if (!files.length) return;
     const dropCard = event.target.closest('[data-drop-folder]');
     if (dropCard) void vault.importFiles(files, dropCard.dataset.dropFolder);
-    else if (event.target.closest('.vault-explorer') && $('.vault-drop')) void vault.importFiles(files);
+    else if (event.target.closest('.vault-explorer') && ui.page === 'library') void vault.importFiles(files);
     else if (event.target.closest('.start-page')) void dropOnHome(files);
   });
 
@@ -2154,11 +2432,11 @@
       if (vaultRow) actions['vault-select']?.({ id: vaultRow.dataset.vaultRow });
     }
     if (event.target.closest('#sidebar a')) setMenu(false);
-    for (const menu of document.querySelectorAll('.vault-row-menu[open]')) {
-      if (!menu.contains(event.target) || control?.dataset.action.startsWith('vault-')) menu.open = false;
+
+    // Close open contextual menus when clicking outside or selecting a menu action
+    for (const menu of document.querySelectorAll('.vault-row-menu[open], .context-menu[open]')) {
+      if (!menu.contains(event.target) || control) menu.open = false;
     }
-    const copyMenu = $('.reader-copy[open]');
-    if (copyMenu && (!copyMenu.contains(event.target) || control?.dataset.action === 'share-selection')) copyMenu.open = false;
   });
 
   document.addEventListener('submit', (event) => {
@@ -2231,8 +2509,15 @@
   });
 
   document.addEventListener('keydown', (event) => {
-    if (event.key === 'Escape' && ui.menuOpen && !dialog.open) setMenu(false, true);
-    if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === 'k') {
+    if (event.key === 'Escape' && !dialog.open) {
+      let closedMenu = false;
+      for (const menu of document.querySelectorAll('.context-menu[open], .vault-row-menu[open]')) {
+        menu.open = false;
+        closedMenu = true;
+      }
+      if (!closedMenu && ui.menuOpen) setMenu(false, true);
+    }
+    if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === 'k' && ui.page !== 'welcome') {
       event.preventDefault();
       searchModal();
     }
@@ -2255,23 +2540,26 @@
     ui.upload = null;
     ui.modal = '';
   });
+
   window.addEventListener('hashchange', route);
-  desktopLibrary.addEventListener('change', () => {
-    if (ui.page !== 'library') return;
+  desktopShell.addEventListener('change', () => {
     setMenu(false);
-    $('#sidebar').inert = !desktopLibrary.matches;
+    sidebarEl.inert = ui.page === 'welcome' || (!desktopShell.matches && !ui.menuOpen);
   });
+
   let mainWidth;
   new ResizeObserver(([{ contentRect }]) => {
     if (contentRect.width === mainWidth) return;
     mainWidth = contentRect.width;
     requestAnimationFrame(() => resizeChatPrompt($('#chat-input')));
   }).observe(main);
+
   route();
   if (gateway) refreshWorkspace();
   else void resumeFileIndex(historyKey);
+
   setInterval(() => {
-    if (!gateway || ui.reading || ui.writing || ui.busy || dialog.open || document.visibilityState !== 'visible' || ui.page === 'home') return;
+    if (!gateway || ui.reading || ui.writing || ui.busy || dialog.open || document.visibilityState !== 'visible' || ui.page === 'home' || ui.page === 'welcome') return;
     const focus = document.activeElement;
     if (focus && focus !== document.body && focus !== main && focus.matches('button, select, input, textarea')) return;
     refreshWorkspace();
