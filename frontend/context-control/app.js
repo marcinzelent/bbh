@@ -86,6 +86,7 @@
     'upload-cloud': '<path d="M4 14.899A7 7 0 1 1 15.71 8h1.79a4.5 4.5 0 0 1 2.5 8.242"/><path d="M12 12v9"/><path d="m16 16-4-4-4 4"/>',
     download: '<path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" x2="12" y1="15" y2="3"/>',
     external: '<path d="M7 7h10v10"/><path d="M7 17 17 7"/>',
+    globe: '<circle cx="12" cy="12" r="10"/><path d="M12 2a14.5 14.5 0 0 0 0 20 14.5 14.5 0 0 0 0-20"/><path d="M2 12h20"/>',
     file: '<path d="M15 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V7Z"/><path d="M14 2v4a2 2 0 0 0 2 2h4"/><path d="M10 9H8"/><path d="M16 13H8"/><path d="M16 17H8"/>',
     original: '<path d="M15 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V7Z"/><path d="M14 2v4a2 2 0 0 0 2 2h4"/>',
     inbox: '<polyline points="22 12 16 12 14 15 10 15 8 12 2 12"/><path d="M5.45 5.11 2 12v6a2 2 0 0 0 2 2h16a2 2 0 0 0 2-2v-6l-3.45-6.89A2 2 0 0 0 16.76 4H7.24a2 2 0 0 0-1.79 1.11z"/>',
@@ -429,6 +430,32 @@
     return state.settings.runtime ? (preferences.chatModel || '') : '';
   }
 
+  function activeWebSearch() {
+    return Boolean(state.settings.runtime && preferences.webSearch);
+  }
+
+  function safeWebUrl(value) {
+    if (typeof value !== 'string') return '';
+    try {
+      const parsed = new URL(value.trim());
+      return ['http:', 'https:'].includes(parsed.protocol) ? parsed.href : '';
+    } catch {
+      return '';
+    }
+  }
+
+  function buildPreferences(overrides = {}) {
+    const next = {
+      backend: overrides.backend !== undefined ? overrides.backend : preferences.backend,
+      runtime: overrides.runtime !== undefined ? overrides.runtime : preferences.runtime
+    };
+    const chatModel = overrides.chatModel !== undefined ? overrides.chatModel : (preferences.chatModel || '');
+    if (chatModel) next.chatModel = chatModel;
+    const webSearch = overrides.webSearch !== undefined ? overrides.webSearch : Boolean(preferences.webSearch);
+    if (webSearch) next.webSearch = true;
+    return next;
+  }
+
   function chatModelLabel(modelId = activeChatModel()) {
     if (!modelId) return state.settings.runtime ? 'Local AI · Kept local' : 'Local search · Kept local';
     const found = availableGeminiModels().find(item => item.id === modelId);
@@ -449,11 +476,19 @@
     const finished = thread?.closedAt;
     const chatStarted = Boolean(messages.length);
     const selectedModel = activeChatModel();
+    const webSearchOn = activeWebSearch();
     const privacyMode = chatModelLabel(selectedModel);
     const modelIcon = selectedModel ? 'sparkles' : 'lock';
     const scopeName = scope ? docById(scope)?.title || 'Unavailable' : 'Full context';
     const currentRequest = ui.busy && ui.busyThread === thread?.id;
     const proposal = file && ui.proposals.get(file.id);
+    const webSearchTitle = webSearchOn
+      ? 'Tavily web search is on for chat (click to turn off)'
+      : ui.aiStatus?.offlineMode === true
+        ? 'Tavily web search is unavailable while offline mode is active'
+        : ui.aiStatus?.tavilyConfigured === false
+          ? 'Configure TAVILY_API_KEY in .env to enable Tavily web search'
+          : 'Enable optional Tavily public web search in chat';
 
     const renderAssistantMenu = index => {
       const items = [
@@ -463,16 +498,31 @@
       return contextMenu('Response actions', items, 'message-menu');
     };
 
+    const renderMessageSources = message => {
+      if (message.role !== 'assistant') return '';
+      const localLinks = !file && Array.isArray(message.sources) && message.sources.length
+        ? message.sources.map(source => source.original
+          ? `<a href="${vault.contextLink(source.id)}" class="source-link">${icon('file', 13)}<span>${e(source.name)}</span></a>`
+          : `<button type="button" class="source-link" data-action="open" data-id="${e(source.id)}">${icon('file', 13)}<span>${e(source.name)}</span></button>`)
+        : [];
+      const webLinks = Array.isArray(message.webSources) && message.webSources.length
+        ? message.webSources.flatMap(source => {
+          const href = safeWebUrl(source?.url);
+          if (!href) return [];
+          const label = (typeof source.title === 'string' && source.title.trim()) ? source.title.trim() : href;
+          return [`<a href="${e(href)}" target="_blank" rel="noopener noreferrer" class="source-link web-source-link">${icon('globe', 13)}<span>${e(label)}</span>${icon('external', 11)}</a>`];
+        })
+        : [];
+      const allLinks = [...localLinks, ...webLinks];
+      return allLinks.length ? `<div class="chat-sources">${allLinks.join('')}</div>` : '';
+    };
+
     const flow = !embedded || messages.length || currentRequest || ui.chatError || proposal ? `<div class="chat-flow" id="chat-flow" role="log" aria-label="Conversation" aria-live="polite">
       ${messages.length ? messages.map((message, index) => `<article class="message ${message.role}">
         ${message.role === 'assistant' ? renderAssistantMenu(index) : ''}
         ${messageAttachments(message.attachments)}
         <div class="message-text ${message.role === 'assistant' ? 'markdown' : ''}">${message.role === 'assistant' ? markdown(message.text) : e(message.text)}</div>
-        ${message.role === 'assistant' && !file && message.sources?.length ? `<div class="chat-sources">
-          ${message.sources.map(source => source.original
-            ? `<a href="${vault.contextLink(source.id)}" class="source-link">${icon('file', 13)}<span>${e(source.name)}</span></a>`
-            : `<button type="button" class="source-link" data-action="open" data-id="${e(source.id)}">${icon('file', 13)}<span>${e(source.name)}</span></button>`).join('')}
-        </div>` : ''}
+        ${renderMessageSources(message)}
       </article>`).join('') : ''}
       ${currentRequest ? `<div class="message assistant working">${e(ui.busyLabel || 'Searching local context…')}</div>` : ''}
       ${ui.chatError ? `<div class="inline-error" role="alert">${e(ui.chatError)}</div>` : ''}
@@ -482,6 +532,10 @@
     const contextControl = file
       ? `<span class="context-chip pinned" title="${e(file.name)}">${icon('lock', 13)}<span>${file.id === 'master' ? 'Full context' : e(file.title)}</span></span>`
       : `<button class="context-chip context-picker" type="button" id="chat-source" data-action="chat-context" aria-label="${e(`Context scope: ${scopeName}`)}" aria-haspopup="dialog"${ui.busy || ui.voice || ui.voicePending ? ' disabled' : ''}>${icon(scope ? 'folder' : 'layers', 14)}<span>${e(scopeName)}</span>${icon('down', 12)}</button>`;
+
+    const webSearchControl = state.settings.runtime && !(file && ui.editMode)
+      ? `<button class="context-chip web-search-toggle" type="button" data-action="toggle-web-search" aria-pressed="${webSearchOn}" title="${e(webSearchTitle)}"${ui.busy ? ' disabled' : ''}>${icon('globe', 13)}<span>Web search</span></button>`
+      : '';
 
     const canAttach = can('writeDocuments') && Boolean(historyKey) && (!scope || docById(scope));
     const pending = ui.chatAttachments.length ? `<ul class="composer-attachments" aria-label="Attached files">${ui.chatAttachments.map(item => `<li>
@@ -501,6 +555,7 @@
           <div class="composer-context">
             ${canAttach ? iconButton('chat-upload', 'attachment', 'Attach files', 'add-attachment', ui.busy ? 'disabled' : '') : ''}
             ${contextControl}
+            ${webSearchControl}
             ${file && can('writeDocuments') ? `<button class="context-chip edit-intent" type="button" data-action="toggle-chat-edit" aria-pressed="${ui.editMode}"${ui.busy ? ' disabled' : ''}>${icon('edit', 13)}<span>Suggest edit</span></button>` : `<button type="button" class="privacy-pill" data-action="${state.settings.runtime ? 'chat-model' : 'settings'}" title="Choose chat model">${icon(modelIcon, 13)}<span>${e(privacyMode)}</span>${state.settings.runtime ? icon('down', 12) : ''}</button>`}
           </div>
           <div class="composer-submit-group">
@@ -1584,10 +1639,17 @@
   function settingsModal() {
     const defaults = workspace.defaultEndpoints?.() || { backend: 'http://127.0.0.1:8001/context-control/api/v1', runtime: 'http://127.0.0.1:8001/context-control/api/runtime' };
     const selectedModel = preferences.chatModel || '';
+    const webSearchChecked = preferences.webSearch === true;
+    const tavilyNote = ui.aiStatus?.offlineMode === true
+      ? 'Offline mode is active (VAULTGRAPH_OFFLINE_MODE). Tavily web search is blocked until offline mode is disabled.'
+      : ui.aiStatus?.tavilyConfigured === false
+        ? 'TAVILY_API_KEY is not configured on the backend yet. Add it to .env and restart the backend.'
+        : 'Optional public web search tool powered by Tavily (uses backend TAVILY_API_KEY). Disabled by default.';
     modal('settings', 'Settings', 'Local services & privacy configuration', `<form class="form" id="settings-form">
       <label>Local workspace API<input name="backend" type="url" value="${e(preferences.backend)}" placeholder="${e(defaults.backend)}"><small>Connect VaultGraph Knowledge Graph, MCP activity, and Guardian approvals. Leave blank for standalone browser storage.</small></label>
       <label>Local AI endpoint<input name="runtime" type="url" value="${e(preferences.runtime)}" placeholder="${e(defaults.runtime)}"><small>Loopback model endpoint for local answers, Markdown edits, and transcription.</small></label>
       <label>Chat model<select name="chatModel">${options(chatModelOptions(), selectedModel)}</select><small>Local AI keeps chats on this device. Gemini uses your backend GEMINI_API_KEY and sends selected excerpts to Google Gemini.</small></label>
+      <label>Web search (Tavily)<select name="webSearch">${options([['off', 'Off (Local context only)'], ['on', 'On (Allow Tavily web search in chat)']], webSearchChecked ? 'on' : 'off')}</select><small>${e(tavilyNote)}</small></label>
       ${gateway ? '' : `<label>MCP endpoint<input name="mcp" type="url" value="${e(demo.settings.mcp)}" placeholder="http://127.0.0.1:8001/mcp"><small>Displayed on Connections so you can configure MCP clients.</small></label>`}
       <p class="form-error" role="alert" hidden></p>
     </form>`, `${button('close', 'Cancel')}${button('fill-local-vaultgraph', 'Use local VaultGraph', 'plug', 'button secondary')}<span class="spacer"></span><button class="button primary" form="settings-form" type="submit">Save settings</button>`);
@@ -1698,6 +1760,25 @@
     'fresh-home': () => actions['new-chat'](),
     'chat-context': chooseChatContext,
     'chat-model': chatModelModal,
+    'toggle-web-search': () => {
+      if (ui.busy || !state.settings.runtime) return;
+      const enabling = !preferences.webSearch;
+      if (enabling) {
+        if (ui.aiStatus?.offlineMode === true) {
+          toast('Offline mode is enabled. Disable VAULTGRAPH_OFFLINE_MODE to use Tavily web search.');
+          return;
+        }
+        if (ui.aiStatus?.tavilyConfigured === false) {
+          toast('Set TAVILY_API_KEY in .env and restart the backend to enable Tavily web search.');
+          return;
+        }
+      }
+      preferences = buildPreferences({ webSearch: enabling });
+      workspace.savePreferences(preferences);
+      render();
+      $('#chat-input')?.focus({ preventScroll: true });
+      toast(enabling ? 'Tavily web search enabled for chat.' : 'Tavily web search disabled.');
+    },
     'chat-upload': () => uploadFiles(true),
     'folder-upload': () => uploadFiles(false),
     'retry-folder': () => loadFolder(ui.folderId),
@@ -2192,9 +2273,7 @@
     'chat-model-form': (form) => {
       if (ui.busy) { formError(form, 'Wait for the current reply.'); return; }
       const chatModel = (new FormData(form).get('chatModel') || '').trim();
-      preferences = chatModel
-        ? { backend: preferences.backend, runtime: preferences.runtime, chatModel }
-        : { backend: preferences.backend, runtime: preferences.runtime };
+      preferences = buildPreferences({ chatModel });
       workspace.savePreferences(preferences);
       dialog.close();
       render();
@@ -2210,6 +2289,7 @@
         const backend = workspace.endpoint(values.get('backend'));
         const runtime = workspace.endpoint(values.get('runtime'));
         const chatModel = (values.get('chatModel') || '').trim();
+        const webSearch = values.get('webSearch') === 'on';
         const mcp = values.has('mcp') ? values.get('mcp').trim() : demo.settings.mcp;
         if (mcp) {
           const address = new URL(mcp);
@@ -2222,7 +2302,7 @@
           ? await Promise.all([client.snapshot(), client.status?.().catch(() => null)])
           : [null, null];
         if (!form.isConnected || !dialog.open) return;
-        const nextPreferences = chatModel ? { backend, runtime, chatModel } : { backend, runtime };
+        const nextPreferences = buildPreferences({ backend, runtime, chatModel, webSearch });
         workspace.savePreferences(nextPreferences);
         const changedWorkspace = backend !== preferences.backend;
         preferences = nextPreferences;
@@ -2345,6 +2425,7 @@
       const account = state.account;
       const runtime = state.settings.runtime;
       const chatModel = runtime ? (preferences.chatModel || '') : '';
+      const webSearch = Boolean(runtime && preferences.webSearch);
       const thread = currentChat() || chats.create(history, scope, selected?.name ?? 'Full context');
       if (thread.closedAt) return;
       const firstAtHome = ui.page === 'home' && !thread.messages.length;
@@ -2408,16 +2489,41 @@
         ])];
         const excerpts = uploadedContext.map(({ originalId, ...section }) => section);
         evidence = startEvidence(thread, [...excerpts, ...context]);
-        ui.busyLabel = chatModel ? 'Asking Gemini…' : 'Generating response…';
+        ui.busyLabel = chatModel && webSearch
+          ? 'Asking Gemini with Tavily web search…'
+          : webSearch
+            ? 'Searching web with Tavily…'
+            : chatModel
+              ? 'Asking Gemini…'
+              : 'Generating response…';
         repaintChat(true);
         const unread = attached.length - usedAttachments.size;
         const note = unread ? `${plural(unread, 'attachment has', 'attachments have')} no context available for this chat.` : '';
         const canAnswer = draft || uploadedContext.length;
-        const reply = canAnswer
-          ? await api.chat(runtime, previousMessages, [...excerpts, ...context], chatModel ? { provider: 'gemini', model: chatModel } : undefined)
-          : '';
+        const chatOptions = {
+          ...(chatModel ? { provider: 'gemini', model: chatModel } : {}),
+          ...(webSearch ? { webSearch: true } : {}),
+          detailed: true
+        };
+        const replyResult = canAnswer
+          ? await api.chat(runtime, previousMessages, [...excerpts, ...context], chatOptions)
+          : { text: '', webSources: [] };
+        const reply = typeof replyResult === 'string' ? replyResult : replyResult.text;
+        const webSources = typeof replyResult === 'object' && Array.isArray(replyResult.webSources)
+          ? replyResult.webSources
+          : [];
         const text = [reply, note].filter(Boolean).join('\n\n');
-        if (sessionActive()) chats.append(thread, { role: 'assistant', text, demo: !runtime || !canAnswer, sources, fileSources, scope });
+        if (sessionActive()) {
+          chats.append(thread, {
+            role: 'assistant',
+            text,
+            demo: !runtime || !canAnswer,
+            sources,
+            ...(webSources.length ? { webSources } : {}),
+            fileSources,
+            scope
+          });
+        }
       } catch (error) {
         if (thread.messages.includes(message)) {
           thread.messages = thread.messages.filter(item => item !== message);
@@ -2425,7 +2531,12 @@
           if (currentChat() === thread) {
             ui.chatDraft = draft;
             ui.chatAttachments = attached;
-            ui.chatError = `${chatModel ? 'Gemini could not complete the request.' : 'The local service could not complete the request.'} ${error.message}`;
+            const errPrefix = chatModel
+              ? 'Gemini could not complete the request.'
+              : webSearch
+                ? 'Tavily web search could not complete the request.'
+                : 'The local service could not complete the request.';
+            ui.chatError = `${errPrefix} ${error.message}`;
           }
         }
         if (client && error.status === 401) await refreshWorkspace(false);
@@ -2763,9 +2874,7 @@
         candidate.status?.().catch(() => null)
       ]);
       if (gateway || ui.writing) return;
-      preferences = preferences.chatModel
-        ? { backend: defaults.backend, runtime: defaults.runtime, chatModel: preferences.chatModel }
-        : { backend: defaults.backend, runtime: defaults.runtime };
+      preferences = buildPreferences({ backend: defaults.backend, runtime: defaults.runtime });
       gateway = candidate;
       installSnapshot(snapshot, aiStatus);
       if (ui.fileId) loadFile(ui.fileId);

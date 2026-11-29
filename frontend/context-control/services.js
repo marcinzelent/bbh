@@ -159,8 +159,10 @@ window.ContextServices = (() => {
   async function chat(base, messages, context, options = {}) {
     const current = messages.findLast(message => message.role === 'user');
     if (!base) {
-      if (!context.length) return 'I found no relevant passage. Try a topic from the library or select a context file.';
-      return context.map(section => `### ${section.heading}\n\n${section.text}`).join('\n\n');
+      const text = !context.length
+        ? 'I found no relevant passage. Try a topic from the library or select a context file.'
+        : context.map(section => `### ${section.heading}\n\n${section.text}`).join('\n\n');
+      return options?.detailed ? { text, provider: 'offline', model: '', webSearchUsed: false, webSources: [] } : text;
     }
     const payload = {
       messages: messages.map(({ role, text }) => ({ role, text })),
@@ -171,11 +173,23 @@ window.ContextServices = (() => {
       payload.provider = 'gemini';
       if (options.model) payload.model = options.model;
     }
+    if (options && options.webSearch === true) {
+      payload.webSearch = true;
+    }
     const result = await runtimeRequest(base, '/chat', {
       method: 'POST', headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(payload)
     });
     if (typeof result.text !== 'string' || !result.text.trim()) throw new Error('The local service returned no reply.');
+    if (options?.detailed) {
+      return {
+        text: result.text,
+        provider: typeof result.provider === 'string' ? result.provider : '',
+        model: typeof result.model === 'string' ? result.model : '',
+        webSearchUsed: Boolean(result.webSearchUsed),
+        webSources: Array.isArray(result.webSources) ? result.webSources : []
+      };
+    }
     return result.text;
   }
 

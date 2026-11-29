@@ -44,6 +44,7 @@ from ai.agents.gemini_ua import (
     resolve_gemini_api_key,
     resolve_gemini_model,
 )
+from ai.agents.tavily_search import resolve_tavily_api_key
 from ai.api.context_control_runtime import build_runtime_router
 from ai.api.local_origins import (
     LOCAL_HOSTS,
@@ -849,6 +850,10 @@ class ContextControlBackend:
         gemini_configured = (
             bool(gemini_client.is_configured) if gemini_client is not None else bool(resolve_gemini_api_key())
         )
+        tavily_client = getattr(self.app.state, "tavily_client", None)
+        tavily_configured = (
+            bool(tavily_client.is_configured) if tavily_client is not None else bool(resolve_tavily_api_key())
+        )
         offline_mode = os.getenv("VAULTGRAPH_OFFLINE_MODE", "").strip().lower() in {"1", "true", "yes", "on"}
         return {
             "guardianReachable": bool(probe["online"]),
@@ -860,6 +865,7 @@ class ContextControlBackend:
             "geminiConfigured": gemini_configured,
             "geminiDefaultModel": resolve_gemini_model(),
             "geminiModels": list(GEMINI_MODELS.values()),
+            "tavilyConfigured": tavily_configured,
             "offlineMode": offline_mode,
             "workspaces": [ws.workspace_id for ws in self.kg.workspaces.values() if ws.mcp_enabled],
             "counts": {
@@ -1539,6 +1545,7 @@ def register_context_control(app: FastAPI) -> None:
         build_runtime_router(
             lambda: app.state.kg.embedder,
             lambda: getattr(app.state, "gemini_client", None),
+            lambda: getattr(app.state, "tavily_client", None),
         )
     )
 

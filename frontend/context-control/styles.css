@@ -1323,12 +1323,14 @@ svg {
 }
 
 .context-picker:hover:not(:disabled),
-.edit-intent:hover:not(:disabled) {
+.edit-intent:hover:not(:disabled),
+.web-search-toggle:hover:not(:disabled) {
   background: var(--bg-hover);
   color: var(--text-primary);
 }
 
-.edit-intent[aria-pressed="true"] {
+.edit-intent[aria-pressed="true"],
+.web-search-toggle[aria-pressed="true"] {
   background: var(--bg-selected);
   border-color: var(--border-accent);
   color: var(--text-primary);

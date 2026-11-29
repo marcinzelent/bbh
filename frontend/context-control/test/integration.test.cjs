@@ -237,3 +237,43 @@ test('ContextWorkspace persists Gemini chatModel preference and ContextServices.
     globalThis.fetch = originalFetch;
   }
 });
+
+test('ContextWorkspace persists optional Tavily webSearch preference and ContextServices.chat returns webSources', async () => {
+  savePreferences({
+    backend: 'http://127.0.0.1:8001/context-control/api/v1',
+    runtime: 'http://127.0.0.1:8001/context-control/api/runtime',
+    webSearch: true
+  });
+  assert.deepEqual(savedPreferences(), {
+    backend: 'http://127.0.0.1:8001/context-control/api/v1',
+    runtime: 'http://127.0.0.1:8001/context-control/api/runtime',
+    webSearch: true
+  });
+
+  const sent = [];
+  const originalFetch = globalThis.fetch;
+  globalThis.fetch = async (url, options) => {
+    sent.push({ url, body: JSON.parse(options.body) });
+    return json({
+      text: 'Combined local context and Tavily web search answer.',
+      provider: 'local',
+      webSearchUsed: true,
+      webSources: [{ title: 'Tavily Docs', url: 'https://docs.tavily.com/', snippet: 'Search API' }]
+    });
+  };
+  try {
+    const detailed = await window.ContextServices.chat(
+      'http://127.0.0.1:8001/context-control/api/runtime',
+      [{ role: 'user', text: 'What is Tavily?' }],
+      [],
+      { webSearch: true, detailed: true }
+    );
+    assert.equal(sent[0].body.webSearch, true);
+    assert.equal(detailed.text, 'Combined local context and Tavily web search answer.');
+    assert.equal(detailed.webSearchUsed, true);
+    assert.equal(detailed.webSources.length, 1);
+    assert.equal(detailed.webSources[0].url, 'https://docs.tavily.com/');
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+});

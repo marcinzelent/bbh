@@ -37,6 +37,12 @@ from ai.agents.gemini_ua import (
     GeminiUnavailableError,
     resolve_gemini_model,
 )
+from ai.agents.tavily_search import (
+    TavilyAPIError,
+    TavilySearchClient,
+    TavilyUnavailableError,
+    build_tavily_tool_declaration,
+)
 from ai.api.local_origins import LOCAL_HOSTS, is_allowed_origin, is_allowed_request_host
 from ai.kg.embedder import LocalEmbedder
 from ai.kg.store import KnowledgeGraphStore
@@ -80,6 +86,7 @@ class RuntimeChatRequest(BaseModel):
     context: list[RuntimeExcerpt] = Field(default_factory=list, max_length=50)
     provider: Literal["local", "gemini"] = "local"
     model: str | None = Field(default=None, max_length=128)
+    webSearch: bool = False
 
 
 class RuntimeDocumentInput(BaseModel):
@@ -540,16 +547,87 @@ def capture_durable_chat_notes(
     return suggestions
 
 
+def _is_offline_mode() -> bool:
+    return os.getenv("VAULTGRAPH_OFFLINE_MODE", "").strip().lower() in {"1", "true", "yes", "on"}
+
+
+def _format_web_sources(raw_results: list[dict[str, Any]]) -> list[dict[str, str]]:
+    out: list[dict[str, str]] = []
+    seen: set[str] = set()
+    for item in raw_results:
+        url = str(item.get("url") or "").strip()
+        if not url or url in seen:
+            continue
+        seen.add(url)
+        title = str(item.get("title") or "").strip() or url
+        snippet = str(item.get("content") or "").strip()[:280]
+        out.append({"title": title, "url": url, "snippet": snippet})
+    return out
+
+
+def _synthesize_web_markdown(search_result: dict[str, Any]) -> str:
+    answer = str(search_result.get("answer") or "").strip()
+    results = search_result.get("results") or []
+    parts: list[str] = []
+    if answer:
+        parts.append(answer)
+    if results:
+        bullets = []
+        for item in results[:4]:
+            title = str(item.get("title") or item.get("url") or "Web result").strip()
+            url = str(item.get("url") or "").strip()
+            snippet = str(item.get("content") or "").strip()
+            short_snippet = snippet[:220].rstrip() + ("…" if len(snippet) > 220 else "") if snippet else ""
+            link = f"[{title}]({url})" if url else title
+            bullets.append(f"- {link}{f' — {short_snippet}' if short_snippet else ''}")
+        parts.append("**Web search (Tavily)**\n" + "\n".join(bullets))
+    if not parts:
+        return "Tavily web search returned no public results for this query."
+    return "\n\n".join(parts)
+
+
+def _run_tavily_search(
+    query: str,
+    *,
+    max_results: int = 5,
+    topic: Literal["general", "news"] = "general",
+    tavily_client: TavilySearchClient | None = None,
+) -> dict[str, Any]:
+    if _is_offline_mode():
+        raise HTTPException(
+            status_code=503,
+            detail="Offline mode is enabled (VAULTGRAPH_OFFLINE_MODE). Disable web search or offline mode.",
+        )
+    owns_client = tavily_client is None
+    client = tavily_client or TavilySearchClient()
+    try:
+        if not client.is_configured:
+            raise HTTPException(
+                status_code=503,
+                detail="Tavily API key is not configured. Set TAVILY_API_KEY in .env or the environment.",
+            )
+        try:
+            return client.search(query, max_results=max_results, topic=topic, include_answer=True)
+        except TavilyUnavailableError as exc:
+            raise HTTPException(status_code=503, detail=str(exc)) from exc
+        except TavilyAPIError as exc:
+            raise HTTPException(status_code=502, detail=str(exc)) from exc
+    finally:
+        if owns_client:
+            client.close()
+
+
 def _call_gemini_chat(
     prompt: str,
     messages: list[RuntimeChatMessage],
     context: list[RuntimeExcerpt],
     *,
     model: str | None = None,
+    web_search: bool = False,
     gemini_client: GeminiRESTClient | None = None,
-) -> tuple[str, str]:
-    offline_env = os.getenv("VAULTGRAPH_OFFLINE_MODE", "").strip().lower() in {"1", "true", "yes", "on"}
-    if offline_env:
+    tavily_client: TavilySearchClient | None = None,
+) -> tuple[str, str, list[dict[str, str]], bool]:
+    if _is_offline_mode():
         raise HTTPException(
             status_code=503,
             detail="Offline mode is enabled (VAULTGRAPH_OFFLINE_MODE). Switch to Local AI or disable offline mode.",
@@ -559,6 +637,18 @@ def _call_gemini_chat(
         resolved_model = resolve_gemini_model(model)
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+    owns_tavily = web_search and tavily_client is None
+    active_tavily: TavilySearchClient | None = None
+    if web_search:
+        active_tavily = tavily_client or TavilySearchClient()
+        if not active_tavily.is_configured:
+            if owns_tavily:
+                active_tavily.close()
+            raise HTTPException(
+                status_code=503,
+                detail="Tavily API key is not configured. Set TAVILY_API_KEY in .env or the environment.",
+            )
 
     owns_client = gemini_client is None
     client = gemini_client or GeminiRESTClient(temperature=0.2, max_output_tokens=1536)
@@ -578,6 +668,14 @@ def _call_gemini_chat(
             "and cite the relevant facts accurately without inventing unsupported details from the vault. "
             "If the provided excerpts do not contain the answer, say so clearly."
         )
+        if web_search:
+            system_instruction += (
+                "\n\nYou also have the optional `tavily_search` tool for live public web search. "
+                "Use `tavily_search` when the user asks for public, external, or up-to-date information "
+                "not covered by the provided Vaultr excerpts. Never include private vault secrets, credentials, "
+                "IBANs, or confidential personal data in a `tavily_search` query. When you use web results, "
+                "blend them clearly with any relevant Vaultr context and distinguish public web facts from local vault facts."
+            )
 
         contents: list[dict[str, Any]] = []
         recent = [m for m in messages[-12:] if m.text.strip()]
@@ -601,31 +699,100 @@ def _call_gemini_chat(
                     )
                     break
 
-        try:
-            turn = client.generate_turn(
-                model=resolved_model,
-                contents=contents,
-                system_instruction=system_instruction,
-            )
-        except GeminiUnavailableError as exc:
-            raise HTTPException(status_code=503, detail=str(exc)) from exc
-        except GeminiAPIError as exc:
-            raise HTTPException(status_code=502, detail=str(exc)) from exc
+        tool_decls = [build_tavily_tool_declaration()] if web_search else None
+        collected_web_sources: list[dict[str, str]] = []
+        seen_urls: set[str] = set()
+        web_search_used = False
+        max_rounds = 3 if web_search else 1
+        answer = ""
 
-        answer = turn.answer_text.strip()
+        for round_idx in range(max_rounds):
+            try:
+                turn = client.generate_turn(
+                    model=resolved_model,
+                    contents=contents,
+                    system_instruction=system_instruction,
+                    function_declarations=tool_decls,
+                    tool_mode="AUTO" if tool_decls else None,
+                )
+            except GeminiUnavailableError as exc:
+                raise HTTPException(status_code=503, detail=str(exc)) from exc
+            except GeminiAPIError as exc:
+                raise HTTPException(status_code=502, detail=str(exc)) from exc
+
+            contents.append(turn.content)
+
+            if not turn.function_calls or not web_search:
+                answer = turn.answer_text.strip()
+                break
+
+            response_parts: list[dict[str, Any]] = []
+            for fc in turn.function_calls:
+                fn_name = str(fc.get("name") or "")
+                fn_args = fc.get("args") if isinstance(fc.get("args"), dict) else {}
+                fn_id = fc.get("id")
+
+                if fn_name == "tavily_search" and active_tavily is not None:
+                    web_search_used = True
+                    q = str(fn_args.get("query") or prompt).strip()
+                    raw_topic = str(fn_args.get("topic") or "general").strip().lower()
+                    topic_arg: Literal["general", "news"] = "news" if raw_topic == "news" else "general"
+                    try:
+                        max_res = int(fn_args.get("max_results") or 5)
+                    except (TypeError, ValueError):
+                        max_res = 5
+                    try:
+                        tool_res = active_tavily.search(q, max_results=max_res, topic=topic_arg, include_answer=True)
+                        for src in _format_web_sources(tool_res.get("results") or []):
+                            if src["url"] not in seen_urls:
+                                seen_urls.add(src["url"])
+                                collected_web_sources.append(src)
+                    except (TavilyUnavailableError, TavilyAPIError) as exc:
+                        tool_res = {"error": str(exc), "results": []}
+                else:
+                    tool_res = {"error": f"Unknown tool: {fn_name}"}
+
+                fr_body: dict[str, Any] = {"name": fn_name, "response": tool_res}
+                if fn_id is not None:
+                    fr_body["id"] = fn_id
+                response_parts.append({"functionResponse": fr_body})
+
+            contents.append({"role": "user", "parts": response_parts})
+
+            if round_idx == max_rounds - 1:
+                try:
+                    final_turn = client.generate_turn(
+                        model=resolved_model,
+                        contents=contents,
+                        system_instruction=system_instruction,
+                        function_declarations=tool_decls,
+                        tool_mode="NONE",
+                    )
+                    answer = final_turn.answer_text.strip()
+                except GeminiUnavailableError as exc:
+                    raise HTTPException(status_code=503, detail=str(exc)) from exc
+                except GeminiAPIError as exc:
+                    raise HTTPException(status_code=502, detail=str(exc)) from exc
+
         if not answer:
             raise HTTPException(status_code=502, detail="Gemini returned an empty response.")
-        return answer, resolved_model
+        return answer, resolved_model, collected_web_sources, web_search_used
     finally:
         if owns_client:
             client.close()
+        if owns_tavily and active_tavily is not None:
+            active_tavily.close()
 
 
-def build_runtime_router(get_embedder: Any, get_gemini_client: Any = None) -> APIRouter:
+def build_runtime_router(
+    get_embedder: Any,
+    get_gemini_client: Any = None,
+    get_tavily_client: Any = None,
+) -> APIRouter:
     router = APIRouter(prefix="/context-control/api/runtime", tags=["context-control-runtime"])
 
     @router.post("/chat")
-    def runtime_chat(req: RuntimeChatRequest, request: Request, response: Response) -> dict[str, str]:
+    def runtime_chat(req: RuntimeChatRequest, request: Request, response: Response) -> dict[str, Any]:
         verify_local_runtime_request(request)
         response.headers["Cache-Control"] = "no-store"
 
@@ -636,30 +803,72 @@ def build_runtime_router(get_embedder: Any, get_gemini_client: Any = None) -> AP
                     prompt = msg.text.strip()
                     break
 
+        injected_tavily = get_tavily_client() if callable(get_tavily_client) else None
+
         if req.provider == "gemini":
             injected_client = get_gemini_client() if callable(get_gemini_client) else None
-            text, resolved_model = _call_gemini_chat(
+            text, resolved_model, web_sources, web_search_used = _call_gemini_chat(
                 prompt,
                 req.messages,
                 req.context,
                 model=req.model,
+                web_search=req.webSearch,
                 gemini_client=injected_client,
+                tavily_client=injected_tavily,
             )
-            return {"text": text, "provider": "gemini", "model": resolved_model}
+            payload_out: dict[str, Any] = {"text": text, "provider": "gemini", "model": resolved_model}
+            if req.webSearch:
+                payload_out["webSearchUsed"] = web_search_used
+                payload_out["webSources"] = web_sources
+            return payload_out
+
+        web_result: dict[str, Any] | None = None
+        web_sources_local: list[dict[str, str]] = []
+        if req.webSearch:
+            web_result = _run_tavily_search(prompt, max_results=5, tavily_client=injected_tavily)
+            web_sources_local = _format_web_sources(web_result.get("results") or [])
 
         context_block = "\n\n".join(
             f"[{c.name} · {c.heading}]\n{c.text}" for c in req.context if c.text.strip()
         )
+        web_block = ""
+        if web_result:
+            web_lines = []
+            if web_result.get("answer"):
+                web_lines.append(f"Summary: {web_result['answer']}")
+            for item in (web_result.get("results") or [])[:5]:
+                web_lines.append(f"- {item['title']} ({item['url']}): {item['content'][:400]}")
+            web_block = "\n".join(web_lines)
+
         history_block = "\n".join(f"{m.role.upper()}: {m.text}" for m in req.messages[-6:])
-        llm_reply = _call_local_chat_llm(
-            system_prompt=(
-                "You are Context Control's private local AI assistant. Answer the user's question concisely in "
-                "Markdown using ONLY the provided context excerpts. Never invent facts outside the context."
-            ),
-            user_prompt=f"Context excerpts:\n{context_block or '(none)'}\n\nConversation:\n{history_block}\n\nQuestion: {prompt}",
+        system_prompt = (
+            "You are Context Control's private local AI assistant. Answer the user's question concisely in "
+            "Markdown using ONLY the provided context excerpts"
+            + (" and Tavily public web search results." if web_result else ". Never invent facts outside the context.")
         )
-        text = llm_reply or _synthesize_local_answer(prompt, req.messages, req.context)
-        return {"text": text, "provider": "local"}
+        user_prompt = f"Context excerpts:\n{context_block or '(none)'}\n"
+        if web_block:
+            user_prompt += f"\nTavily public web search results:\n{web_block}\n"
+        user_prompt += f"\nConversation:\n{history_block}\n\nQuestion: {prompt}"
+
+        llm_reply = _call_local_chat_llm(system_prompt=system_prompt, user_prompt=user_prompt)
+        if llm_reply:
+            text = llm_reply
+        elif web_result is not None:
+            web_md = _synthesize_web_markdown(web_result)
+            if req.context:
+                local_md = _synthesize_local_answer(prompt, req.messages, req.context)
+                text = f"{local_md}\n\n---\n\n{web_md}"
+            else:
+                text = web_md
+        else:
+            text = _synthesize_local_answer(prompt, req.messages, req.context)
+
+        out: dict[str, Any] = {"text": text, "provider": "local"}
+        if req.webSearch:
+            out["webSearchUsed"] = True
+            out["webSources"] = web_sources_local
+        return out
 
     @router.post("/organize")
     def runtime_organize(req: RuntimeOrganizeRequest, request: Request, response: Response) -> dict[str, str]:

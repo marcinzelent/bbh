@@ -8,6 +8,7 @@ import httpx
 from fastapi.testclient import TestClient
 
 from ai.agents.gemini_ua import GeminiRESTClient
+from ai.agents.tavily_search import TavilySearchClient
 from ai.api.app import create_app
 from ai.guardian.client import GuardianClient
 from ai.kg.store import KnowledgeGraphStore
@@ -16,7 +17,12 @@ from ai.orchestrator.pipeline import OrchestratorPipeline
 LOCAL_HEADERS = {"Origin": "http://127.0.0.1:8001"}
 
 
-def _make_client(tmp_path: Path, *, gemini_client: GeminiRESTClient | None = None) -> tuple[TestClient, KnowledgeGraphStore]:
+def _make_client(
+    tmp_path: Path,
+    *,
+    gemini_client: GeminiRESTClient | None = None,
+    tavily_client: TavilySearchClient | None = None,
+) -> tuple[TestClient, KnowledgeGraphStore]:
     db_path = tmp_path / "integrated_vault.db"
     kg = KnowledgeGraphStore(storage_path=db_path)
     guardian = GuardianClient(base_url="http://127.0.0.1:59999/v1", fallback_mode="heuristic")
@@ -27,6 +33,7 @@ def _make_client(tmp_path: Path, *, gemini_client: GeminiRESTClient | None = Non
         orchestrator=orc,
         admin_token="test-cc-admin-token",
         gemini_client=gemini_client,
+        tavily_client=tavily_client,
     )
     return TestClient(app, base_url="http://127.0.0.1:8001"), kg
 
@@ -607,4 +614,178 @@ def test_runtime_chat_gemini_model_selection_and_guards(tmp_path: Path, monkeypa
     assert no_key_resp.status_code == 503
     assert "GEMINI_API_KEY" in no_key_resp.json()["detail"]
     unconfigured_client.close()
+    kg2.close()
+
+
+def test_runtime_chat_optional_tavily_web_search(tmp_path: Path, monkeypatch: Any) -> None:
+    import json
+
+    tavily_calls: list[tuple[str, dict[str, Any]]] = []
+    gemini_calls: list[dict[str, Any]] = []
+
+    def _mock_tavily(request: httpx.Request) -> httpx.Response:
+        assert request.headers.get("authorization") == "Bearer tvly-test-key"
+        payload = json.loads(request.content.decode("utf-8"))
+        tavily_calls.append((str(request.url), payload))
+        return httpx.Response(
+            200,
+            json={
+                "answer": "Tavily provides a real-time web search API tailored for AI agents.",
+                "results": [
+                    {
+                        "title": "Tavily Docs",
+                        "url": "https://docs.tavily.com/",
+                        "content": "Tavily Search API delivers grounded public web snippets.",
+                        "score": 0.98,
+                    },
+                    {
+                        "title": "Unsafe link filtered out",
+                        "url": "javascript:alert(1)",
+                        "content": "Should be ignored",
+                        "score": 0.1,
+                    },
+                ],
+            },
+        )
+
+    def _mock_gemini(request: httpx.Request) -> httpx.Response:
+        payload = json.loads(request.content.decode("utf-8"))
+        gemini_calls.append(payload)
+        if len(gemini_calls) == 1:
+            return httpx.Response(
+                200,
+                json={
+                    "candidates": [
+                        {
+                            "content": {
+                                "role": "model",
+                                "parts": [
+                                    {"text": "Need public docs via Tavily.", "thought": True, "thoughtSignature": "sig-1"},
+                                    {
+                                        "functionCall": {
+                                            "id": "call-1",
+                                            "name": "tavily_search",
+                                            "args": {"query": "Tavily Search API", "max_results": 3},
+                                        }
+                                    },
+                                ],
+                            },
+                            "finishReason": "STOP",
+                        }
+                    ]
+                },
+            )
+        return httpx.Response(
+            200,
+            json={
+                "candidates": [
+                    {
+                        "content": {
+                            "role": "model",
+                            "parts": [
+                                {
+                                    "text": (
+                                        "Your local **BUSINESS.md** targets three pilot workspaces, "
+                                        "and according to Tavily Docs, Tavily provides real-time web search."
+                                    )
+                                }
+                            ],
+                        },
+                        "finishReason": "STOP",
+                    }
+                ]
+            },
+        )
+
+    tavily_http = httpx.Client(transport=httpx.MockTransport(_mock_tavily))
+    gemini_http = httpx.Client(transport=httpx.MockTransport(_mock_gemini))
+    tavily_client = TavilySearchClient(api_key="tvly-test-key", http_client=tavily_http)
+    gemini_client = GeminiRESTClient(api_key="gem-test-key", http_client=gemini_http)
+    client, kg = _make_client(tmp_path, gemini_client=gemini_client, tavily_client=tavily_client)
+
+    # 1. Status endpoint advertises Tavily availability
+    status_resp = client.get("/context-control/api/v1/status", headers=LOCAL_HEADERS)
+    assert status_resp.status_code == 200
+    assert status_resp.json()["tavilyConfigured"] is True
+
+    # 2. Local chat with webSearch=True runs Tavily and returns sanitized webSources
+    local_web = client.post(
+        "/context-control/api/runtime/chat",
+        headers=LOCAL_HEADERS,
+        json={
+            "prompt": "What is Tavily Search API?",
+            "messages": [{"role": "user", "text": "What is Tavily Search API?"}],
+            "context": [],
+            "webSearch": True,
+        },
+    )
+    assert local_web.status_code == 200
+    local_body = local_web.json()
+    assert local_body["provider"] == "local"
+    assert local_body["webSearchUsed"] is True
+    assert len(local_body["webSources"]) == 1
+    assert local_body["webSources"][0]["url"] == "https://docs.tavily.com/"
+    assert "real-time web search API" in local_body["text"]
+    assert len(tavily_calls) == 1
+
+    # 3. Gemini chat with webSearch=True exposes tavily_search tool and preserves thoughtSignature
+    gem_web = client.post(
+        "/context-control/api/runtime/chat",
+        headers=LOCAL_HEADERS,
+        json={
+            "provider": "gemini",
+            "model": "hydrogen",
+            "webSearch": True,
+            "prompt": "Compare our goals with Tavily Search API",
+            "messages": [{"role": "user", "text": "Compare our goals with Tavily Search API"}],
+            "context": [
+                {
+                    "docId": "business",
+                    "index": 0,
+                    "name": "BUSINESS.md",
+                    "heading": "Current goals",
+                    "level": "low",
+                    "text": "- Onboard three pilot workspaces in December.",
+                }
+            ],
+        },
+    )
+    assert gem_web.status_code == 200
+    gem_body = gem_web.json()
+    assert gem_body["provider"] == "gemini"
+    assert gem_body["webSearchUsed"] is True
+    assert gem_body["webSources"][0]["title"] == "Tavily Docs"
+    assert "three pilot workspaces" in gem_body["text"]
+    assert len(gemini_calls) == 2
+    assert gemini_calls[0]["tools"][0]["functionDeclarations"][0]["name"] == "tavily_search"
+    # Second Gemini turn preserves thoughtSignature from first model turn
+    assert gemini_calls[1]["contents"][1]["parts"][0]["thoughtSignature"] == "sig-1"
+
+    # 4. Offline mode blocks Tavily web search with HTTP 503
+    monkeypatch.setenv("VAULTGRAPH_OFFLINE_MODE", "true")
+    offline_resp = client.post(
+        "/context-control/api/runtime/chat",
+        headers=LOCAL_HEADERS,
+        json={"prompt": "Latest news", "messages": [], "context": [], "webSearch": True},
+    )
+    assert offline_resp.status_code == 503
+    assert "offline mode" in offline_resp.json()["detail"].lower()
+    monkeypatch.delenv("VAULTGRAPH_OFFLINE_MODE", raising=False)
+
+    tavily_http.close()
+    gemini_http.close()
+    kg.close()
+
+    # 5. Missing TAVILY_API_KEY returns HTTP 503 when webSearch=True
+    unconfigured_tavily = TavilySearchClient(api_key="")
+    unconfigured_tavily.api_key = ""
+    client2, kg2 = _make_client(tmp_path / "no_tavily", tavily_client=unconfigured_tavily)
+    no_key = client2.post(
+        "/context-control/api/runtime/chat",
+        headers=LOCAL_HEADERS,
+        json={"prompt": "Latest news", "messages": [], "context": [], "webSearch": True},
+    )
+    assert no_key.status_code == 503
+    assert "TAVILY_API_KEY" in no_key.json()["detail"]
+    unconfigured_tavily.close()
     kg2.close()

@@ -41,6 +41,7 @@ from ai.agents.gemini_ua import (
     resolve_gemini_api_key,
     resolve_gemini_model,
 )
+from ai.agents.tavily_search import TavilySearchClient
 from ai.api.context_control import register_context_control
 from ai.api.local_origins import cors_origin_regex
 from ai.guardian.client import GuardianClient, PrivacyModeType, SensitivityType
@@ -197,6 +198,7 @@ def create_app(
     orchestrator: OrchestratorPipeline | None = None,
     admin_token: str | None = None,
     gemini_client: GeminiRESTClient | None = None,
+    tavily_client: TavilySearchClient | None = None,
     *,
     require_user_auth: bool | None = None,
 ) -> FastAPI:
@@ -252,6 +254,7 @@ def create_app(
     app.state.admin_token_auto_generated = token_auto_generated
     app.state.require_user_auth = effective_require_user_auth
     app.state.gemini_client = gemini_client
+    app.state.tavily_client = tavily_client
     recent_approved_hints: dict[str, list[dict[str, str]]] = {}
     app.state.recent_approved_hints = recent_approved_hints
 
