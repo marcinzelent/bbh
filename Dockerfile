@@ -46,7 +46,8 @@ RUN pip install --no-cache-dir --upgrade pip && \
       "python-multipart>=0.0.12" \
       "cryptography>=43.0.0" \
       "mcp>=1.2.0" \
-      "chdb>=4.0.0"
+      "chdb>=4.0.0" \
+      "pypdf>=5.0.0"
 
 # Copy application code, frontend, mock dataset generator, and Guardian dataset
 COPY ai /app/ai

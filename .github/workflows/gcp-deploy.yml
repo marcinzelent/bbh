@@ -50,7 +50,7 @@ jobs:
       - name: Install Python dependencies
         run: |
           python3 -m pip install --upgrade pip
-          pip install fastapi uvicorn pydantic httpx numpy python-multipart cryptography mcp chdb pytest
+          pip install fastapi uvicorn pydantic httpx numpy python-multipart cryptography mcp chdb pypdf pytest
 
       - name: Run Python test suite
         run: python3 -m pytest -q
