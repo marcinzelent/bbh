@@ -119,6 +119,7 @@ class SelectableGuardianClient(GuardianClient):
                 model_used=f"distil-slm:{self.model_name}",
                 pseudonymizer=self.pseudonymizer,
                 pre_redacted_labels=pre_matched,
+                slm_fact=json.loads(user_payload)["candidate_fact"],
             )
         except Exception:
             elapsed_ms = (time.perf_counter() - t0) * 1000.0

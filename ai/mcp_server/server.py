@@ -14,6 +14,7 @@ import json
 import os
 import sys
 import uuid
+from collections import deque
 from typing import Any
 
 import httpx
@@ -23,6 +24,47 @@ from ai.kg.store import KnowledgeGraphStore, UserRecord, default_storage_path
 from ai.orchestrator.pipeline import OrchestratorPipeline
 
 MCP_PROTOCOL_VERSION = "2024-11-05"
+
+# Same bounds as the HTTP API's `QueryRequest`
+MAX_QUERY_CHARS = 2000
+MAX_REASON_CHARS = 2000
+MAX_SCOPE_ID_CHARS = 128
+MAX_JSONRPC_LINE_BYTES = 256 * 1024
+MAX_REMEMBERED_REDEMPTION_TOKENS = 32
+
+
+def _required_str(args: dict[str, Any], key: str, max_len: int) -> str:
+    val = args.get(key)
+    if not isinstance(val, str) or not val.strip():
+        raise ValueError(f"`{key}` must be a non-empty string.")
+    if len(val) > max_len:
+        raise ValueError(f"`{key}` exceeds {max_len} characters.")
+    return val
+
+
+def _optional_str(args: dict[str, Any], key: str, max_len: int = MAX_SCOPE_ID_CHARS) -> str | None:
+    val = args.get(key)
+    if val is None:
+        return None
+    if not isinstance(val, str):
+        raise ValueError(f"`{key}` must be a string.")
+    if len(val) > max_len:
+        raise ValueError(f"`{key}` exceeds {max_len} characters.")
+    return val
+
+
+def validate_query_arguments(args: Any) -> dict[str, str | None]:
+    """Validate `query_knowledge_graph` arguments before any conversion or orchestration."""
+    if not isinstance(args, dict):
+        raise ValueError("Tool arguments must be an object.")
+    return {
+        "query": _required_str(args, "query", MAX_QUERY_CHARS),
+        "stated_reason": _required_str(args, "stated_reason", MAX_REASON_CHARS),
+        "workspace_id": _optional_str(args, "workspace_id"),
+        "customer_id": _optional_str(args, "customer_id"),
+        "case_id": _optional_str(args, "case_id"),
+        "session_id": _optional_str(args, "session_id"),
+    }
 DEFAULT_AI_SERVICE_URL = "http://127.0.0.1:8001"
 DEFAULT_WORKBENCH_AI_URL = "http://127.0.0.1:8050"
 
@@ -114,16 +156,32 @@ class VaultGraphMCPDispatcher:
         self.agent_client = configured_client[:128] if configured_client else "mcp-client"
         self.user_token = (user_token if user_token is not None else os.getenv("VAULTGRAPH_USER_TOKEN", "")).strip()
         self.default_session_id = (session_id or f"mcp_{uuid.uuid4().hex[:10]}").strip()
+        # Redemption capabilities issued to this client session; never shown to the Untrusted Agent
+        self._redemption_tokens: deque[str] = deque(maxlen=MAX_REMEMBERED_REDEMPTION_TOKENS)
         self._http = httpx.Client(timeout=httpx.Timeout(30.0, connect=2.0))
+
+    @property
+    def redemption_tokens(self) -> list[str]:
+        return list(self._redemption_tokens)
+
+    def remember_redemption_tokens(self, tokens: list[str]) -> None:
+        for tok in tokens:
+            if isinstance(tok, str) and tok and tok not in self._redemption_tokens:
+                self._redemption_tokens.append(tok)
+
+    def _require_orchestrator(self) -> OrchestratorPipeline:
+        if self.orchestrator is None:
+            raise RuntimeError("No in-process orchestrator is configured for this MCP dispatcher.")
+        return self.orchestrator
 
     def close(self) -> None:
         self._http.close()
 
     def _resolve_inprocess_user(self) -> UserRecord | None:
-        assert self.orchestrator is not None
+        orchestrator = self._require_orchestrator()
         req_auth = os.getenv("VAULTGRAPH_REQUIRE_USER_AUTH", "").strip().lower() in {"1", "true", "yes", "on"}
         if self.user_token:
-            user = self.orchestrator.kg.authenticate_user_token(self.user_token)
+            user = orchestrator.kg.authenticate_user_token(self.user_token)
             if user is None:
                 raise PermissionError("Invalid or inactive VAULTGRAPH_USER_TOKEN.")
             return user
@@ -164,10 +222,10 @@ class VaultGraphMCPDispatcher:
     def list_workspaces(self) -> dict[str, Any]:
         if self.ai_service_url:
             return self._proxy_json("GET", "/ai/workspaces", params={"mcp_only": "true"}, timeout=5.0)
-        assert self.orchestrator is not None
-        self.orchestrator.kg.load()
+        orchestrator = self._require_orchestrator()
+        orchestrator.kg.load()
         user = self._resolve_inprocess_user()
-        return {"workspaces": self.orchestrator.kg.list_mcp_workspaces(user=user)}
+        return {"workspaces": orchestrator.kg.list_mcp_workspaces(user=user)}
 
     def query_knowledge_graph(
         self,
@@ -178,6 +236,16 @@ class VaultGraphMCPDispatcher:
         case_id: str | None = None,
         session_id: str | None = None,
     ) -> dict[str, Any]:
+        validate_query_arguments(
+            {
+                "query": query,
+                "stated_reason": stated_reason,
+                "workspace_id": workspace_id,
+                "customer_id": customer_id,
+                "case_id": case_id,
+                "session_id": session_id,
+            }
+        )
         eff_session = (session_id or self.default_session_id).strip()
         if self.ai_service_url:
             raw = self._proxy_json(
@@ -191,13 +259,14 @@ class VaultGraphMCPDispatcher:
                     "case_id": case_id,
                     "session_id": eff_session,
                     "agent_client": self.agent_client,
+                    "redemption_tokens": self.redemption_tokens,
                 },
             )
         else:
-            assert self.orchestrator is not None
-            self.orchestrator.kg.load()
+            orchestrator = self._require_orchestrator()
+            orchestrator.kg.load()
             user = self._resolve_inprocess_user()
-            raw = self.orchestrator.query(
+            raw = orchestrator.query(
                 query=query,
                 stated_reason=stated_reason,
                 workspace_id=workspace_id,
@@ -206,7 +275,12 @@ class VaultGraphMCPDispatcher:
                 case_id=case_id,
                 session_id=eff_session,
                 user=user,
+                redemption_tokens=self.redemption_tokens,
             )
+
+        self.remember_redemption_tokens(
+            [str(p["redemption_token"]) for p in raw.get("pending_approvals", []) if p.get("redemption_token")]
+        )
 
         # NEVER return denied raw facts, internal file paths, or `approval_id` capabilities to the Untrusted Agent
         sanitized_pending = [
@@ -281,16 +355,8 @@ class VaultGraphMCPDispatcher:
                 if tool_name == "list_workspaces":
                     payload = self.list_workspaces()
                 elif tool_name == "query_knowledge_graph":
-                    if not args.get("query") or not args.get("stated_reason"):
-                        raise ValueError("Both `query` and `stated_reason` are required.")
-                    payload = self.query_knowledge_graph(
-                        query=str(args["query"]),
-                        stated_reason=str(args["stated_reason"]),
-                        workspace_id=args.get("workspace_id"),
-                        customer_id=args.get("customer_id"),
-                        case_id=args.get("case_id"),
-                        session_id=args.get("session_id"),
-                    )
+                    valid = validate_query_arguments(args)
+                    payload = self.query_knowledge_graph(**valid)  # type: ignore[arg-type]
                 else:
                     return {
                         "jsonrpc": "2.0",
@@ -325,8 +391,23 @@ class VaultGraphMCPDispatcher:
 
 def run_stdio_jsonrpc(dispatcher: VaultGraphMCPDispatcher) -> None:
     """Standard newline-delimited JSON-RPC 2.0 MCP stdio loop."""
-    for raw_line in sys.stdin:
-        line = raw_line.strip()
+    stdin = sys.stdin.buffer
+    while True:
+        # Bounded read: never buffer more than one maximum-size message per line
+        chunk = stdin.readline(MAX_JSONRPC_LINE_BYTES + 1)
+        if not chunk:
+            break
+        if len(chunk) > MAX_JSONRPC_LINE_BYTES and not chunk.endswith(b"\n"):
+            # Discard the rest of the oversized line without accumulating it
+            while True:
+                rest = stdin.readline(MAX_JSONRPC_LINE_BYTES)
+                if not rest or rest.endswith(b"\n"):
+                    break
+            err = {"jsonrpc": "2.0", "id": None, "error": {"code": -32600, "message": "Request too large"}}
+            sys.stdout.write(json.dumps(err) + "\n")
+            sys.stdout.flush()
+            continue
+        line = chunk.decode("utf-8", errors="replace").strip()
         if not line:
             continue
         try:

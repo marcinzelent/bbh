@@ -21,10 +21,11 @@ import math
 import os
 import re
 import secrets
+import tempfile
 import threading
 import uuid
 from collections import Counter
-from dataclasses import asdict, dataclass, field
+from dataclasses import asdict, dataclass, field, replace
 from pathlib import Path
 from typing import Any, Literal
 
@@ -60,6 +61,14 @@ def _clean_optional_scope(val: str | None) -> str | None:
 def _norm_scope_id(val: str | None) -> str | None:
     cleaned = _clean_optional_scope(val)
     return cleaned.lower() if cleaned is not None else None
+
+
+def _canonical_workspace_id(val: str) -> str:
+    """Canonical form used for every stored and compared workspace ID."""
+    ws_id = (val or "").strip()
+    if not ws_id:
+        raise ValueError("workspace_id must not be empty.")
+    return ws_id
 
 
 def _is_sqlite_path(path: Path | None) -> bool:
@@ -98,6 +107,8 @@ class FileRecord:
     mcp_enabled: bool = True
     customer_id: str | None = None
     case_id: str | None = None
+    # True when `sensitivity` follows the workspace default rather than an explicit per-file override
+    sensitivity_inherited: bool = False
 
 
 @dataclass(slots=True)
@@ -219,8 +230,7 @@ class KnowledgeGraphStore:
         self._chunk_id_to_row: dict[str, int] = {}
         self._chunk_matrix: np.ndarray = np.zeros((0, EMBED_DIM), dtype=np.float32)
 
-        if _is_sqlite_path(self.storage_path):
-            assert self.storage_path is not None
+        if self.storage_path is not None and _is_sqlite_path(self.storage_path):
             self.sqlite_backend = SQLiteVaultBackend(
                 self.storage_path,
                 encryption_key=encryption_key,
@@ -277,7 +287,7 @@ class KnowledgeGraphStore:
         require_customer_scope: bool | None = None,
     ) -> WorkspaceRecord:
         with self._lock:
-            ws_id = workspace_id.strip()
+            ws_id = _canonical_workspace_id(workspace_id)
             norm_cats = normalize_redact_categories(redact_categories) if redact_categories is not None else None
             if ws_id not in self.workspaces:
                 eff_mode: PrivacyModeType = privacy_mode or (
@@ -323,6 +333,10 @@ class KnowledgeGraphStore:
             ws = self.ensure_workspace(workspace_id)
             if default_sensitivity is not None:
                 ws.default_sensitivity = default_sensitivity
+                # Files without an explicit override follow the new workspace default
+                for frec in self.files.values():
+                    if frec.workspace_id == ws.workspace_id and frec.sensitivity_inherited:
+                        frec.sensitivity = default_sensitivity
             if mcp_enabled is not None:
                 ws.mcp_enabled = mcp_enabled
             if description is not None:
@@ -442,27 +456,37 @@ class KnowledgeGraphStore:
         workspace_id: str,
         filename: str,
         text: str,
-        sensitivity: SensitivityType = "INTERNAL",
+        sensitivity: SensitivityType | None = None,
         mcp_enabled: bool = True,
         *,
         customer_id: str | None = None,
         case_id: str | None = None,
     ) -> dict[str, Any]:
+        """Index `text`. Omitting `sensitivity` inherits the destination workspace's `default_sensitivity`."""
         safe_name = sanitize_filename(filename)
         clean_customer = _clean_optional_scope(customer_id)
         clean_case = _clean_optional_scope(case_id)
+        ws_id = _canonical_workspace_id(workspace_id)
         with self._lock:
             # Re-indexing same file_id replaces its prior edges/chunks cleanly
             self._remove_file_artifacts_unlocked(file_id)
-            self.ensure_workspace(workspace_id, default_sensitivity=sensitivity)
+            if sensitivity is None:
+                ws = self.ensure_workspace(ws_id)
+                eff_sensitivity: SensitivityType = ws.default_sensitivity
+                inherited = True
+            else:
+                self.ensure_workspace(ws_id, default_sensitivity=sensitivity)
+                eff_sensitivity = sensitivity
+                inherited = False
             self.files[file_id] = FileRecord(
                 file_id=file_id,
                 filename=safe_name,
-                workspace_id=workspace_id,
-                sensitivity=sensitivity,
+                workspace_id=ws_id,
+                sensitivity=eff_sensitivity,
                 mcp_enabled=mcp_enabled,
                 customer_id=clean_customer,
                 case_id=clean_case,
+                sensitivity_inherited=inherited,
             )
 
             raw_chunks = chunk_text(text)
@@ -524,7 +548,7 @@ class KnowledgeGraphStore:
         workspace_id: str,
         filename: str,
         file_path: Path,
-        sensitivity: SensitivityType = "INTERNAL",
+        sensitivity: SensitivityType | None = None,
         mcp_enabled: bool = True,
         *,
         customer_id: str | None = None,
@@ -559,10 +583,13 @@ class KnowledgeGraphStore:
                 raise KeyError(f"Unknown file_id: {file_id}")
             rec = self.files[file_id]
             if workspace_id is not None:
-                self.ensure_workspace(workspace_id)
-                rec.workspace_id = workspace_id
+                dest = self.ensure_workspace(workspace_id)
+                rec.workspace_id = dest.workspace_id
+                if rec.sensitivity_inherited:
+                    rec.sensitivity = dest.default_sensitivity
             if sensitivity is not None:
                 rec.sensitivity = sensitivity
+                rec.sensitivity_inherited = False
             if mcp_enabled is not None:
                 rec.mcp_enabled = mcp_enabled
             if clear_customer_id:
@@ -668,7 +695,7 @@ class KnowledgeGraphStore:
                 if f_rec is None:
                     continue
                 ws = self.workspaces.get(f_rec.workspace_id)
-                ws_enabled = ws.mcp_enabled if ws is not None else True
+                ws_enabled = ws.mcp_enabled if ws is not None else False
                 ws_never = ws.privacy_mode == "never_reveal" if ws is not None else False
                 is_vault_only = f_rec.sensitivity == "VAULT_ONLY" or ws_never
 
@@ -802,15 +829,21 @@ class KnowledgeGraphStore:
         user: UserRecord | None = None,
     ) -> dict[str, FileRecord]:
         """Return files visible after MCP kill-switches, VAULT_ONLY, customer/case scope, and User ACLs."""
+        q_ws = workspace_id.strip() if workspace_id is not None else None
         q_cust = _norm_scope_id(customer_id)
         q_case = _norm_scope_id(case_id)
         with self._lock:
             allowed_files: dict[str, FileRecord] = {}
             for fid, frec in self.files.items():
                 ws = self.workspaces.get(frec.workspace_id)
-                ws_enabled = ws.mcp_enabled if ws is not None else True
-                ws_mode = ws.privacy_mode if ws is not None else "standard"
-                ws_req_cust = ws.require_customer_scope if ws is not None else False
+                # Fail closed: a file whose workspace is unknown has no policy that could enable it
+                if ws is None:
+                    continue
+                ws_enabled = ws.mcp_enabled
+                ws_mode = ws.privacy_mode
+                ws_req_cust = ws.require_customer_scope
+                if frec.sensitivity_inherited and frec.sensitivity != ws.default_sensitivity:
+                    frec = replace(frec, sensitivity=ws.default_sensitivity)
 
                 # 1. MCP kill-switch & VAULT_ONLY / never_reveal hard pre-filter (never reaches Guardian)
                 if not (frec.mcp_enabled and ws_enabled):
@@ -819,7 +852,7 @@ class KnowledgeGraphStore:
                     continue
 
                 # 2. Workspace filter & User ACL filter
-                if workspace_id is not None and frec.workspace_id != workspace_id:
+                if q_ws is not None and frec.workspace_id != q_ws:
                     continue
                 if user is not None:
                     if not user.can_access_workspace(frec.workspace_id):
@@ -1157,9 +1190,17 @@ class KnowledgeGraphStore:
             else:
                 file_text = serialized
 
-            tmp_path = self.storage_path.with_suffix(".tmp")
-            tmp_path.write_text(file_text, encoding="utf-8")
-            tmp_path.replace(self.storage_path)
+            # Unpredictable, exclusively-created temp file in the same directory, then atomic rename
+            fd, tmp_name = tempfile.mkstemp(
+                dir=self.storage_path.parent, prefix=f".{self.storage_path.name}.", suffix=".tmp"
+            )
+            try:
+                with os.fdopen(fd, "w", encoding="utf-8") as fh:
+                    fh.write(file_text)
+                os.replace(tmp_name, self.storage_path)
+            except BaseException:
+                Path(tmp_name).unlink(missing_ok=True)
+                raise
 
     def load(self) -> None:
         if not self.storage_path:
@@ -1200,8 +1241,8 @@ class KnowledgeGraphStore:
                 users_raw = data.get("users", {})
 
             self.workspaces = {
-                k: WorkspaceRecord(
-                    workspace_id=v["workspace_id"],
+                str(v["workspace_id"]).strip(): WorkspaceRecord(
+                    workspace_id=str(v["workspace_id"]).strip(),
                     description=v.get("description", ""),
                     default_sensitivity=v.get("default_sensitivity", "INTERNAL"),
                     mcp_enabled=bool(v.get("mcp_enabled", True)),
@@ -1210,17 +1251,20 @@ class KnowledgeGraphStore:
                     use_pseudonyms=bool(v.get("use_pseudonyms", False)),
                     require_customer_scope=bool(v.get("require_customer_scope", False)),
                 )
-                for k, v in data.get("workspaces", {}).items()
+                for v in data.get("workspaces", {}).values()
+                if str(v.get("workspace_id", "")).strip()
             }
             self.files = {
                 k: FileRecord(
                     file_id=v["file_id"],
                     filename=v["filename"],
-                    workspace_id=v["workspace_id"],
+                    # Repair legacy noncanonical associations (e.g. " secret-ws") on load
+                    workspace_id=str(v["workspace_id"]).strip(),
                     sensitivity=v["sensitivity"],
                     mcp_enabled=bool(v.get("mcp_enabled", True)),
                     customer_id=v.get("customer_id"),
                     case_id=v.get("case_id"),
+                    sensitivity_inherited=bool(v.get("sensitivity_inherited", False)),
                 )
                 for k, v in data.get("files", {}).items()
             }

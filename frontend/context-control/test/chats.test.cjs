@@ -67,3 +67,23 @@ test('Chatnotiz wird genau einmal als Markdown ergänzt und behält die Dateiver
   assert.match(change.content, /^# Business\n\n<!-- context-control:chat:capture-a -->\n## Beschluss/);
   assert.deepEqual(chats.additions(thread, [{ ...business, content: change.content }], summaries), []);
 });
+
+test('captured chats never flow into files less sensitive than the context they used', () => {
+  const low = { ...business, id: 'low', level: 'low' };
+  const high = { ...product, id: 'high', level: 'high' };
+  const thread = { id: 'level-a', scope: '', messages: [
+    { role: 'user', text: 'What are the investor terms?' },
+    { role: 'assistant', text: 'The terms are confidential.', sources: [{ id: 'high', name: 'INVESTORS.md', original: false }] }
+  ] };
+  assert.deepEqual(chats.allowedTargets(thread, [low, high]).map(doc => doc.id), ['high']);
+  assert.equal(chats.canCaptureAutomatically(thread, [low, high]), true);
+
+  // Unattributable context: only the most sensitive files, and no unattended capture of full-context chats
+  const unknown = { ...thread, messages: [{ role: 'assistant', text: 'From a deleted file.', sources: [{ id: 'gone', name: 'GONE.md' }] }] };
+  assert.deepEqual(chats.allowedTargets(unknown, [low, high]).map(doc => doc.id), ['high']);
+  assert.equal(chats.canCaptureAutomatically(unknown, [low, high]), false);
+
+  // Chats that used no file context may still go anywhere
+  const plain = { ...thread, messages: [{ role: 'user', text: 'Note: kickoff moved to Monday.' }] };
+  assert.deepEqual(chats.allowedTargets(plain, [low, high]).map(doc => doc.id), ['low', 'high']);
+});

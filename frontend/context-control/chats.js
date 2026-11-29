@@ -68,8 +68,39 @@ window.ContextChats = (() => {
     localStorage.setItem(storageKey(key), JSON.stringify({ ...store, threads: store.threads.filter(thread => thread.messages.length) }));
   }
 
+  const levelRank = level => api.levels.indexOf(level);
+  const ownSources = message => !(Array.isArray(message.fileSources) && message.fileSources.length)
+    && !(Array.isArray(message.attachments) && message.attachments.length);
+
+  // Highest sensitivity of the context files a thread's capturable messages drew on (-1 when none),
+  // or null when a source cannot be attributed to a known file and level.
+  function sourceLevel(thread, documents) {
+    const byId = new Map(documents.map(doc => [doc.id, doc]));
+    let rank = thread.scope && byId.has(thread.scope) ? levelRank(byId.get(thread.scope).level) : -1;
+    for (const message of (Array.isArray(thread.messages) ? thread.messages : []).filter(ownSources)) {
+      for (const source of Array.isArray(message.sources) ? message.sources : []) {
+        if (source?.original) continue;
+        const doc = byId.get(source?.id);
+        const known = Math.max(doc ? levelRank(doc.level) : -1, levelRank(source?.level));
+        if (known < 0) return null;
+        rank = Math.max(rank, known);
+      }
+    }
+    return rank;
+  }
+
+  // Destinations a thread may be saved to: never a file less sensitive than the context it used, and
+  // only the most sensitive files when that context cannot be attributed.
   function allowedTargets(thread, documents) {
-    return thread.scope ? documents.filter(doc => doc.id === thread.scope) : documents;
+    const scoped = thread.scope ? documents.filter(doc => doc.id === thread.scope) : documents;
+    const rank = sourceLevel(thread, documents);
+    const floor = rank === null ? api.levels.length - 1 : rank;
+    return floor < 0 ? scoped : scoped.filter(doc => levelRank(doc.level) >= floor);
+  }
+
+  // Automatic capture runs without review, so full-context threads need fully attributed sources.
+  function canCaptureAutomatically(thread, documents) {
+    return Boolean(thread.scope) || sourceLevel(thread, documents) !== null;
   }
 
   async function summarize(endpoint, thread, documents, target = '') {
@@ -113,5 +144,5 @@ window.ContextChats = (() => {
     });
   }
 
-  return { active, create, setActive, append, load, save, allowedTargets, summarize, additions };
+  return { active, create, setActive, append, load, save, allowedTargets, canCaptureAutomatically, sourceLevel, summarize, additions };
 })();

@@ -30,6 +30,8 @@ CREATE TABLE IF NOT EXISTS files (
     storage_path        TEXT NOT NULL DEFAULT '',
     sensitivity         TEXT NOT NULL DEFAULT 'INTERNAL'
                         CHECK (sensitivity IN ('PUBLIC', 'INTERNAL', 'CONFIDENTIAL', 'SECRET', 'VAULT_ONLY')),
+    -- 1 when `sensitivity` follows the workspace's `default_sensitivity` instead of an explicit override
+    sensitivity_inherited INTEGER NOT NULL DEFAULT 0 CHECK (sensitivity_inherited IN (0, 1)),
     mcp_enabled         INTEGER NOT NULL DEFAULT 1 CHECK (mcp_enabled IN (0, 1)),
     customer_id         TEXT,
     case_id             TEXT,
@@ -85,7 +87,9 @@ CREATE TABLE IF NOT EXISTS audit_events (
     workspace_id        TEXT,
     customer_id         TEXT,
     case_id             TEXT,
-    results_json        TEXT NOT NULL
+    results_json        TEXT NOT NULL,
+    -- 0 when `agent_client` is a self-reported label from an unauthenticated caller; NULL for legacy rows
+    agent_verified      INTEGER
 );
 
 CREATE INDEX IF NOT EXISTS idx_audit_events_timestamp ON audit_events(timestamp DESC);
@@ -110,7 +114,9 @@ CREATE TABLE IF NOT EXISTS approval_requests (
                         CHECK (status IN ('PENDING', 'APPROVED', 'DENIED', 'EXPIRED')),
     created_at          TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ', 'now')),
     expires_at          TEXT NOT NULL,
-    resolved_at         TEXT
+    resolved_at         TEXT,
+    -- SHA-256 of the one-time redemption token handed only to the original requester
+    redemption_hash     TEXT
 );
 
 CREATE INDEX IF NOT EXISTS idx_approval_requests_status ON approval_requests(status, expires_at);
@@ -126,7 +132,8 @@ CREATE TABLE IF NOT EXISTS approval_grants (
     sensitivity         TEXT NOT NULL,
     query_norm          TEXT NOT NULL,
     reason_norm         TEXT NOT NULL,
-    expires_at          REAL NOT NULL
+    expires_at          REAL NOT NULL,
+    redemption_hash     TEXT
 );
 
 CREATE INDEX IF NOT EXISTS idx_approval_grants_expires ON approval_grants(expires_at);

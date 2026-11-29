@@ -7,12 +7,16 @@ import email.policy
 import html
 import io
 import json
+import os
 import re
 import shutil
+import stat
 import subprocess
+import tempfile
 import zipfile
 from dataclasses import dataclass
 from pathlib import Path
+from typing import IO
 
 try:
     from defusedxml import ElementTree as ET  # type: ignore[import-untyped]
@@ -41,6 +45,7 @@ _SPREADSHEET_NS = "{http://schemas.openxmlformats.org/spreadsheetml/2006/main}"
 _REL_DOC_NS = "{http://schemas.openxmlformats.org/officeDocument/2006/relationships}"
 _PKG_REL_NS = "{http://schemas.openxmlformats.org/package/2006/relationships}"
 _MAX_DOCX_XML_BYTES = 25 * 1024 * 1024
+_MAX_DOCUMENT_BYTES = 50 * 1024 * 1024
 
 # Explicit triple syntax in notes/docs: `Subject -> RELATION -> Object`
 _ARROW_TRIPLE_RE = re.compile(
@@ -150,34 +155,87 @@ def read_document_text(file_path: Path, allowed_root: Path | None = None) -> str
     if not resolved.is_relative_to(root_resolved):
         raise PermissionError(f"File path {resolved} is outside allowed vault root {root_resolved}")
 
-    if not resolved.exists() or not resolved.is_file():
-        raise FileNotFoundError(f"Document not found: {resolved}")
-
     suffix = resolved.suffix.lower()
     if suffix not in SUPPORTED_EXTENSIONS:
         raise ValueError(f"Unsupported file extension: {suffix}")
 
+    # The path check above is advisory only; the read below re-walks the path from the root with
+    # O_NOFOLLOW descriptors, so a component swapped for a symlink afterwards cannot escape the vault.
+    data = _read_beneath(root_resolved, resolved.relative_to(root_resolved))
+
     if suffix == ".pdf":
-        return normalize_document_text(_extract_pdf_text(resolved))
+        return normalize_document_text(_extract_pdf_text(data))
 
     if suffix == ".docx":
-        return normalize_document_text(_extract_docx_text(resolved))
+        return normalize_document_text(_extract_docx_text(io.BytesIO(data)))
 
     if suffix == ".pptx":
-        return normalize_document_text(_extract_pptx_text(resolved))
+        return normalize_document_text(_extract_pptx_text(io.BytesIO(data)))
 
     if suffix == ".xlsx":
-        return normalize_document_text(_extract_xlsx_text(resolved))
+        return normalize_document_text(_extract_xlsx_text(io.BytesIO(data)))
 
     if suffix == ".eml":
-        return normalize_document_text(_extract_eml_text(resolved))
+        return normalize_document_text(_extract_eml_text(data, fallback_subject=resolved.stem))
 
-    raw = resolved.read_text(encoding="utf-8", errors="replace")
+    raw = data.decode("utf-8", errors="replace")
     if suffix == ".csv":
         return normalize_document_text(_extract_csv_text(raw))
     if suffix == ".json":
         return normalize_document_text(_extract_json_text(raw))
     return normalize_document_text(raw)
+
+
+def _read_beneath(root: Path, rel: Path) -> bytes:
+    """Read a regular file at `root/rel` without following symlinks in any component.
+
+    Each directory is opened relative to its parent's descriptor with `O_NOFOLLOW`, and the file's type
+    and size are checked with `fstat` on the descriptor that is then read, so the bytes returned are
+    exactly those of a regular file inside `root` at the time of the read.
+    """
+    parts = rel.parts
+    if not parts or any(p in {"", ".", ".."} for p in parts):
+        raise PermissionError(f"Invalid document path inside vault root: {rel}")
+    nofollow = getattr(os, "O_NOFOLLOW", 0)
+    cloexec = getattr(os, "O_CLOEXEC", 0)
+    dir_flags = os.O_RDONLY | getattr(os, "O_DIRECTORY", 0) | nofollow | cloexec
+    try:
+        dir_fd = os.open(root, os.O_RDONLY | getattr(os, "O_DIRECTORY", 0) | cloexec)
+    except FileNotFoundError as exc:
+        raise FileNotFoundError(f"Vault root not found: {root}") from exc
+    try:
+        for part in parts[:-1]:
+            try:
+                next_fd = os.open(part, dir_flags, dir_fd=dir_fd)
+            except FileNotFoundError as exc:
+                raise FileNotFoundError(f"Document not found: {root / rel}") from exc
+            except (NotADirectoryError, OSError) as exc:
+                raise PermissionError(f"Refusing non-directory or symlinked path component: {part}") from exc
+            os.close(dir_fd)
+            dir_fd = next_fd
+        try:
+            fd = os.open(parts[-1], os.O_RDONLY | nofollow | cloexec | getattr(os, "O_NONBLOCK", 0), dir_fd=dir_fd)
+        except FileNotFoundError as exc:
+            raise FileNotFoundError(f"Document not found: {root / rel}") from exc
+        except OSError as exc:
+            raise PermissionError(f"Refusing symlinked or unreadable document: {root / rel}") from exc
+    finally:
+        os.close(dir_fd)
+    try:
+        st = os.fstat(fd)
+        if not stat.S_ISREG(st.st_mode):
+            raise FileNotFoundError(f"Document not found: {root / rel}")
+        if st.st_size > _MAX_DOCUMENT_BYTES:
+            raise ValueError("Document exceeds maximum allowed size (50 MB)")
+        with os.fdopen(fd, "rb") as fh:
+            fd = -1
+            data = fh.read(_MAX_DOCUMENT_BYTES + 1)
+        if len(data) > _MAX_DOCUMENT_BYTES:
+            raise ValueError("Document exceeds maximum allowed size (50 MB)")
+        return data
+    finally:
+        if fd >= 0:
+            os.close(fd)
 
 
 def _extract_csv_text(raw_csv: str) -> str:
@@ -278,24 +336,28 @@ def _extract_json_text(raw_json: str) -> str:
     return "\n\n".join(blocks)
 
 
-def _extract_pdf_text(resolved: Path) -> str:
-    """Extract layout-preserving text from a local PDF via `pdftotext -layout` or `pypdf`."""
+def _extract_pdf_text(data: bytes) -> str:
+    """Extract layout-preserving text from PDF bytes via `pdftotext -layout` or `pypdf`."""
     pdftotext_bin = shutil.which("pdftotext")
     if pdftotext_bin:
-        proc = subprocess.run(
-            [pdftotext_bin, "-layout", str(resolved), "-"],
-            capture_output=True,
-            text=True,
-            check=False,
-            timeout=20,
-        )
+        # pdftotext needs a path: give it a private copy we created, never the vault pathname
+        with tempfile.TemporaryDirectory(prefix="vaultgraph-pdf-") as tmp_dir:
+            tmp_pdf = Path(tmp_dir) / "document.pdf"
+            tmp_pdf.write_bytes(data)
+            proc = subprocess.run(
+                [pdftotext_bin, "-layout", str(tmp_pdf), "-"],
+                capture_output=True,
+                text=True,
+                check=False,
+                timeout=20,
+            )
         if proc.returncode == 0 and proc.stdout.strip():
             return proc.stdout
 
     try:
         from pypdf import PdfReader  # type: ignore[import-not-found]
 
-        reader = PdfReader(str(resolved))
+        reader = PdfReader(io.BytesIO(data))
         return "\n\n".join((page.extract_text() or "") for page in reader.pages)
     except ImportError:
         if pdftotext_bin:
@@ -314,7 +376,7 @@ def _read_zip_xml(zf: zipfile.ZipFile, member: str, budget_remaining: list[int])
     return ET.fromstring(zf.read(member))
 
 
-def _extract_docx_text(resolved: Path) -> str:
+def _extract_docx_text(resolved: Path | IO[bytes]) -> str:
     """Extract headings, paragraphs, and structured table rows from a `.docx` OpenXML archive."""
     if not zipfile.is_zipfile(resolved):
         raise ValueError("Invalid .docx file (not a valid OpenXML zip archive)")
@@ -393,7 +455,7 @@ def _extract_docx_text(resolved: Path) -> str:
     return "\n\n".join(blocks)
 
 
-def _extract_pptx_text(resolved: Path) -> str:
+def _extract_pptx_text(resolved: Path | IO[bytes]) -> str:
     """Extract slide titles, bullets, tables, and speaker notes from a `.pptx` OpenXML archive."""
     if not zipfile.is_zipfile(resolved):
         raise ValueError("Invalid .pptx file (not a valid OpenXML zip archive)")
@@ -503,7 +565,7 @@ def _col_letters_to_index(cell_ref: str) -> int:
     return max(0, idx - 1)
 
 
-def _extract_xlsx_text(resolved: Path) -> str:
+def _extract_xlsx_text(resolved: Path | IO[bytes]) -> str:
     """Extract multi-sheet tables from an `.xlsx` OpenXML workbook without external dependencies."""
     if not zipfile.is_zipfile(resolved):
         raise ValueError("Invalid .xlsx file (not a valid OpenXML zip archive)")
@@ -597,14 +659,13 @@ def _extract_xlsx_text(resolved: Path) -> str:
     return "\n\n".join(blocks)
 
 
-def _extract_eml_text(resolved: Path) -> str:
+def _extract_eml_text(raw_bytes: bytes, *, fallback_subject: str = "") -> str:
     """Extract RFC 5322 email headers, plain/HTML body text, and inline text/CSV attachments."""
-    raw_bytes = resolved.read_bytes()
     if len(raw_bytes) > _MAX_DOCX_XML_BYTES:
         raise ValueError("Email file exceeds maximum allowed size (25 MB)")
     msg = email.message_from_bytes(raw_bytes, policy=email.policy.default)
 
-    subject = str(msg.get("Subject") or resolved.stem).strip()
+    subject = str(msg.get("Subject") or fallback_subject).strip()
     blocks: list[str] = [f"# Email: {subject}"]
 
     meta_parts: list[str] = []

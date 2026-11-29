@@ -60,6 +60,7 @@ See [**ARCHITECTURE.md**](./ARCHITECTURE.md) for full component specs, sequence 
 - **Anti-Bleed Knowledge Graph**: Graph edges and chunks retain source `file_id` and `workspace_id` provenance so sensitive facts never leak across sandboxes through shared entity nodes.
 - **Fact-Level Gatekeeping & Redaction**: When a single query retrieves mixed facts (e.g., vendor payment terms alongside a confidential bank IBAN), the Guardian allows relevant benign facts while redacting or blocking sensitive details in the same response.
 - **Interactive Graph & Live Audit Feed**: Watch MCP queries traverse the Knowledge Graph in real time—nodes light up **Green (`ALLOW`)**, **Yellow (`REDACT` / `ASK_USER`)**, or **Red (`DENY`)**, with one-click user approval modals for borderline high-sensitivity requests.
+- **Security-Hardened Gateway (Aikido)**: Fail-closed Guardian policy loading, requester-bound one-time approval tokens, re-checking access just before release, symlink-safe vault reads, sanitized UI rendering and model merges locked to pinned, allowlisted base models. See [`SECURITY-FIXES.md`](./SECURITY-FIXES.md) for all 21 Aikido findings and how each was fixed.
 - **100% Offline Execution**: Zero-dependency multi-format ingestion (`stdlib` OpenXML/RFC5322 + `pdftotext`), hybrid Knowledge Graph retrieval (`BM25` + degree-damped subgraph + deterministic `384d` hashed / optional `all-MiniLM-L6-v2` embeddings), Guardian inference (`llama-server` GGUF with 2 parallel KV slots), MCP serving, and the built-in Untrusted Agent Simulator run with Wi-Fi turned completely off inside `<1 GB` VRAM (`775 MB` model + KV cache).
 
 ---
@@ -185,6 +186,7 @@ python3 -m pytest -q && node --test frontend/context-control/test/*.test.cjs
 bbh/
 ├── README.md                # Project overview, Distil Labs benchmark results & quickstart
 ├── ARCHITECTURE.md          # Detailed system design, schemas, configs & API contracts
+├── SECURITY-FIXES.md        # Aikido findings report: 21 issues, fixes, tests & remaining work
 ├── data/
 │   └── mock_company/        # 25-file multi-client corporate dataset (.pdf, .docx, .pptx, .xlsx, .eml, .csv, .json, .md)
 ├── frontend/
@@ -210,7 +212,7 @@ Once the core offline **Distil Labs** pipeline is complete, Vaultr's modular bou
 
 | Side Challenge | Planned Integration Point | Offline Impact |
 | :--- | :--- | :--- |
-| **Aikido — Most Secure Build** | Continuous SAST/SCA/secret scanning on `bbh` repo; zero exposed keys, strict path sanitization & parameterized queries from commit 1. | None (build-time scan) |
+| **Aikido — Most Secure Build** | **Implemented ([`SECURITY-FIXES.md`](./SECURITY-FIXES.md))**: Aikido SAST + AI pentest scan of `bbh` found 21 issues (4 high, 13 medium, 4 low); all addressed in code with 20 new regression tests (`ai/tests/test_security_hardening.py`) and a clean Aikido re-scan of the changed files. | None (build-time scan) |
 | **Google DeepMind — Best Use of Gemini** | **Implemented (`ai/agents/gemini_ua.py`)**: Live **Gemini 4 (`Carbon` / `Neon` / `Hydrogen`)** MCP Client Agent with `thoughtSignature` continuity, parallel MCP tool calls, and Distil Labs Guardian redaction. | External `UA` only; switches seamlessly to local Offline UA when offline |
 | **Vonage — Lock It Down with 2FA** | Step-up OTP verification via **Vonage Verify API** when Guardian returns `ASK_USER` on `SECRET` facts or when unlocking a `SECRET` workspace. | Falls back to local GUI approval when offline |
 | **ClickHouse — Best Build on ClickHouse** | **Implemented (`ai/analytics/clickhouse_store.py`)**: Embedded in-process **`chDB` (ClickHouse `26.11`)** powering AES-256-GCM encrypted `MergeTree` MCP firewall observability, `cosineDistance` 384d vector search, zero-copy Distil Labs `.jsonl` SQL analytics, and continuous `traces.jsonl` / `train.jsonl` distillation flywheel export. | 100% local & offline |

@@ -6,12 +6,15 @@ Strictly enforces the execution order:
 """
 from __future__ import annotations
 
+import hashlib
+import hmac
 import os
+import secrets
 import threading
 import time
 import uuid
 from collections import deque
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import asdict, dataclass
 from datetime import datetime, timedelta, timezone
@@ -33,6 +36,13 @@ from ai.kg.store import CandidateFact, KnowledgeGraphStore, UserRecord, _norm_sc
 from ai.storage.sqlite_store import SQLiteVaultBackend
 
 SharingThresholdType = Literal["low", "medium", "high"]
+
+DEFAULT_MAX_PENDING_APPROVALS = 500
+MAX_REDEMPTION_TOKENS_PER_QUERY = 32
+
+
+def _hash_redemption_token(token: str) -> str:
+    return hashlib.sha256(token.encode("utf-8")).hexdigest()
 
 
 @dataclass(slots=True)
@@ -72,6 +82,8 @@ class PendingApproval:
     user_id: str | None = None
     customer_id: str | None = None
     case_id: str | None = None
+    # SHA-256 of the one-time redemption token returned only to the requesting caller
+    redemption_hash: str | None = None
 
 
 @dataclass(slots=True)
@@ -87,6 +99,7 @@ class ApprovalGrant:
     user_id: str | None = None
     customer_id: str | None = None
     case_id: str | None = None
+    redemption_hash: str | None = None
 
 
 class OrchestratorPipeline:
@@ -117,6 +130,9 @@ class OrchestratorPipeline:
             if approval_ttl_seconds is not None
             else float(os.getenv("VAULTGRAPH_APPROVAL_TTL_SECONDS", "300.0"))
         )
+        self.max_pending_approvals = int(
+            os.getenv("VAULTGRAPH_MAX_PENDING_APPROVALS", str(DEFAULT_MAX_PENDING_APPROVALS))
+        )
         self._lock = threading.RLock()
         self.audit_log: deque[dict] = deque(maxlen=250)
         self.pending_approvals: dict[str, PendingApproval] = {}
@@ -130,7 +146,8 @@ class OrchestratorPipeline:
             self._load_persisted_state()
 
     def _load_persisted_state(self) -> None:
-        assert self.sqlite_backend is not None
+        if self.sqlite_backend is None:
+            return
         with self._lock:
             for ev in reversed(self.sqlite_backend.list_audit_events(limit=250)):
                 self.audit_log.appendleft(ev)
@@ -157,11 +174,17 @@ class OrchestratorPipeline:
     def _purge_expired_unlocked(self, now: float | None = None) -> None:
         ts = time.time() if now is None else now
         now_iso = datetime.fromtimestamp(ts, tz=timezone.utc).isoformat()
-        for item in self.pending_approvals.values():
+        retention = max(self.approval_ttl_seconds, 0.0)
+        for apr_id, item in list(self.pending_approvals.items()):
             if item.status == "PENDING" and ts >= item.expires_at:
                 item.status = "EXPIRED"
                 if self.sqlite_backend is not None:
                     self.sqlite_backend.update_approval_status(item.approval_id, "EXPIRED", resolved_at=now_iso)
+            # Terminal records are kept one retention window (so late resolves get a clear 409), then dropped
+            if item.status != "PENDING" and ts >= item.expires_at + retention:
+                del self.pending_approvals[apr_id]
+                if self.sqlite_backend is not None:
+                    self.sqlite_backend.delete_approval_request(apr_id)
         expired_grant_ids = [gid for gid, grant in self._approved_grants.items() if ts >= grant.expires_at]
         for gid in expired_grant_ids:
             del self._approved_grants[gid]
@@ -178,10 +201,18 @@ class OrchestratorPipeline:
         case_id: str | None,
         query_norm: str,
         reason_norm: str,
+        redemption_hashes: frozenset[str],
+        require_redemption_token: bool,
     ) -> bool:
         with self._lock:
             self._purge_expired_unlocked()
             for gid, grant in list(self._approved_grants.items()):
+                # Unauthenticated callers can only redeem grants with the capability issued to the requester
+                if require_redemption_token and not (
+                    grant.redemption_hash
+                    and any(hmac.compare_digest(grant.redemption_hash, h) for h in redemption_hashes)
+                ):
+                    continue
                 if (
                     grant.fact_id == cand.fact_id
                     and grant.agent_client == agent_client
@@ -211,8 +242,22 @@ class OrchestratorPipeline:
         case_id: str | None = None,
         session_id: str | None = None,
         user: UserRecord | None = None,
+        redemption_tokens: Sequence[str] = (),
+        require_redemption_token: bool = False,
+        agent_verified: bool = True,
     ) -> dict:
+        """Run the gated retrieval pipeline.
+
+        `require_redemption_token` must be set for callers without an authenticated identity: approved
+        grants are then redeemable only with the `redemption_token` returned to the original requester.
+        `agent_verified=False` marks `agent_client` as a caller-supplied, unverified claim in the audit trail.
+        """
         request_id = f"req_{uuid.uuid4().hex[:8]}"
+        redemption_hashes = frozenset(
+            _hash_redemption_token(t)
+            for t in list(redemption_tokens)[:MAX_REDEMPTION_TOKENS_PER_QUERY]
+            if isinstance(t, str) and t
+        )
         now_dt = datetime.now(timezone.utc)
         timestamp = now_dt.isoformat()
         now_epoch = now_dt.timestamp()
@@ -244,6 +289,7 @@ class OrchestratorPipeline:
                     customer_id=clean_customer,
                     case_id=clean_case,
                     access_denied_reason=agent_reason or f"MCP client '{agent_client}' is paused.",
+                    agent_verified=agent_verified,
                 )
 
         # Pre-retrieval user sandbox / customer authorization check
@@ -261,6 +307,7 @@ class OrchestratorPipeline:
                     customer_id=clean_customer,
                     case_id=clean_case,
                     access_denied_reason=f"User '{user.user_id}' is not authorized to access sandbox '{workspace_id}'.",
+                    agent_verified=agent_verified,
                 )
             if clean_customer is not None and not user.can_access_customer(clean_customer):
                 return self._record_empty_or_denied_audit(
@@ -275,6 +322,7 @@ class OrchestratorPipeline:
                     customer_id=clean_customer,
                     case_id=clean_case,
                     access_denied_reason=f"User '{user.user_id}' is not authorized to access customer '{clean_customer}'.",
+                    agent_verified=agent_verified,
                 )
 
         candidates: list[CandidateFact] = self.kg.retrieve(
@@ -296,6 +344,8 @@ class OrchestratorPipeline:
                 case_id=clean_case,
                 query_norm=query_norm,
                 reason_norm=reason_norm,
+                redemption_hashes=redemption_hashes,
+                require_redemption_token=require_redemption_token,
             )
             for cand in candidates
         ]
@@ -403,7 +453,43 @@ class OrchestratorPipeline:
         pending_prompts: list[dict] = []
         evaluations: list[FactEvaluation] = []
 
+        # Re-check file/workspace policy right before release: a revocation or sensitivity change that
+        # landed while Guardian was evaluating must not let already-retrieved facts out.
+        still_allowed = self.kg.resolve_allowed_files(
+            workspace_id=workspace_id,
+            customer_id=clean_customer,
+            case_id=clean_case,
+            user=user,
+        )
+
+        def _still_authorized(cand: CandidateFact) -> bool:
+            frec = still_allowed.get(cand.file_id)
+            return (
+                frec is not None
+                and frec.workspace_id == cand.workspace_id
+                and frec.sensitivity == cand.sensitivity
+            )
+
         for idx, cand in enumerate(candidates):
+            if not _still_authorized(cand):
+                evaluations.append(
+                    FactEvaluation(
+                        fact_id=cand.fact_id,
+                        edge_id=cand.edge_id,
+                        node_ids=cand.node_ids,
+                        file_id=cand.file_id,
+                        workspace_id=cand.workspace_id,
+                        sensitivity=cand.sensitivity,
+                        decision="DENY",
+                        safe_fact=None,
+                        reason="File or workspace policy changed during evaluation; withheld.",
+                        latency_ms=0.0,
+                        model_used="policy-revalidation",
+                        customer_id=cand.customer_id,
+                        case_id=cand.case_id,
+                    )
+                )
+                continue
             if pre_approved_flags[idx]:
                 self.kg.record_edge_decision(cand.edge_id, "ALLOW")
                 answer_facts.append(cand.fact_text)
@@ -445,8 +531,14 @@ class OrchestratorPipeline:
                     g_res.decision = "DENY"
                     g_res.safe_fact = None
                     g_res.reason = "Denied by vault owner in GUI."
+                elif not self._has_pending_capacity():
+                    self.kg.record_edge_decision(cand.edge_id, "DENY")
+                    g_res.decision = "DENY"
+                    g_res.safe_fact = None
+                    g_res.reason = "Approval queue is full; request withheld. Resolve pending approvals and retry."
                 else:
                     approval_id = f"apr_{uuid.uuid4().hex}"
+                    redemption_token = secrets.token_urlsafe(32)
                     expires_epoch = now_epoch + self.approval_ttl_seconds
                     expires_iso = (now_dt + timedelta(seconds=self.approval_ttl_seconds)).isoformat()
                     pending = PendingApproval(
@@ -466,6 +558,7 @@ class OrchestratorPipeline:
                         file_id=cand.file_id,
                         sensitivity=cand.sensitivity,
                         candidate_fact=cand.fact_text,
+                        redemption_hash=_hash_redemption_token(redemption_token),
                     )
                     with self._lock:
                         self.pending_approvals[approval_id] = pending
@@ -477,6 +570,7 @@ class OrchestratorPipeline:
                             "workspace_id": cand.workspace_id,
                             "sensitivity": cand.sensitivity,
                             "expires_at": expires_iso,
+                            "redemption_token": redemption_token,
                             "message": "High-sensitivity fact requires user approval in VaultGraph GUI before disclosure.",
                         }
                     )
@@ -504,6 +598,7 @@ class OrchestratorPipeline:
             "request_id": request_id,
             "timestamp": timestamp,
             "agent_client": agent_client,
+            "agent_verified": agent_verified,
             "user_id": effective_user_id,
             "session_id": effective_session_id,
             "query": query,
@@ -546,6 +641,7 @@ class OrchestratorPipeline:
         customer_id: str | None,
         case_id: str | None,
         access_denied_reason: str,
+        agent_verified: bool = True,
     ) -> dict:
         denied_ev = FactEvaluation(
             fact_id="acl_denied",
@@ -566,6 +662,7 @@ class OrchestratorPipeline:
             "request_id": request_id,
             "timestamp": timestamp,
             "agent_client": agent_client,
+            "agent_verified": agent_verified,
             "user_id": user_id,
             "session_id": session_id,
             "query": query,
@@ -621,6 +718,7 @@ class OrchestratorPipeline:
                     query_norm=item.query.strip().lower(),
                     reason_norm=item.stated_reason.strip().lower(),
                     expires_at=now + self.approval_ttl_seconds,
+                    redemption_hash=item.redemption_hash,
                 )
                 self._approved_grants[approval_id] = grant
                 if self.sqlite_backend is not None:
@@ -632,6 +730,11 @@ class OrchestratorPipeline:
                 resolved_at_iso=now_iso,
             )
             return resolved_dict
+
+    def _has_pending_capacity(self) -> bool:
+        with self._lock:
+            self._purge_expired_unlocked()
+            return len(self.pending_approvals) < self.max_pending_approvals
 
     def get_recent_audit_events(self, limit: int = 50) -> list[dict]:
         with self._lock:

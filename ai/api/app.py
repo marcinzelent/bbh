@@ -23,7 +23,7 @@ import logging
 import os
 import secrets
 from pathlib import Path
-from typing import Any, Literal
+from typing import Annotated, Any, Literal
 
 from fastapi import Depends, FastAPI, HTTPException, Query, Request
 from fastapi.middleware.cors import CORSMiddleware
@@ -56,7 +56,10 @@ class IngestRequest(BaseModel):
     file_id: str = Field(..., min_length=1, max_length=128)
     workspace_id: str = Field(..., min_length=1, max_length=128)
     filename: str = Field(..., min_length=1, max_length=255)
-    sensitivity: SensitivityType = "INTERNAL"
+    sensitivity: SensitivityType | None = Field(
+        default=None,
+        description="Explicit per-file override. Omit to inherit the destination workspace's default_sensitivity.",
+    )
     mcp_enabled: bool = True
     customer_id: str | None = Field(default=None, max_length=128)
     case_id: str | None = Field(default=None, max_length=128)
@@ -123,6 +126,11 @@ class QueryRequest(BaseModel):
     )
     top_k: int = Field(default=5, ge=1, le=20)
     agent_client: str = Field(default="offline-ua-simulator", max_length=128)
+    redemption_tokens: list[Annotated[str, Field(min_length=1, max_length=128)]] = Field(
+        default_factory=list,
+        max_length=32,
+        description="One-time tokens from earlier `pending_approvals` responses, used to redeem approved facts.",
+    )
 
 
 class ApprovalResolutionRequest(BaseModel):
@@ -453,7 +461,8 @@ def create_app(
                     customer_id=req.customer_id,
                     case_id=req.case_id,
                 )
-            assert req.file_path is not None
+            if req.file_path is None:
+                raise HTTPException(status_code=400, detail="Provide either `file_path` or inline `content`.")
             return kg.ingest_file(
                 file_id=req.file_id,
                 workspace_id=req.workspace_id,
@@ -522,6 +531,8 @@ def create_app(
     @app.post("/ai/query")
     def query_vault(req: QueryRequest, request: Request) -> dict:
         user = resolve_request_user(request, claimed_user_id=req.user_id)
+        caller_is_admin = is_admin(request)
+        authenticated = caller_is_admin or user is not None
         raw = orc.query(
             query=req.query,
             stated_reason=req.stated_reason,
@@ -532,8 +543,13 @@ def create_app(
             case_id=req.case_id,
             session_id=req.session_id,
             user=user,
+            redemption_tokens=req.redemption_tokens,
+            # Anonymous callers must present the capability issued to the original requester
+            require_redemption_token=not authenticated,
+            # `agent_client` is only a self-reported label unless the caller authenticated
+            agent_verified=authenticated,
         )
-        if is_admin(request):
+        if caller_is_admin:
             return raw
 
         # Never leak capability `approval_id` or internal file/node provenance to unauthenticated/UA callers
@@ -546,6 +562,8 @@ def create_app(
                     "workspace_id": p["workspace_id"],
                     "sensitivity": p["sensitivity"],
                     "expires_at": p.get("expires_at"),
+                    # Requester-bound capability for redeeming the grant after approval (not `approval_id`)
+                    "redemption_token": p.get("redemption_token"),
                     "message": p["message"],
                 }
                 for p in raw.get("pending_approvals", [])
@@ -683,9 +701,10 @@ if __name__ == "__main__":
     import uvicorn
 
     if app.state.admin_token_auto_generated:
+        # Never log the token value: startup logs are often shipped to shared systems
         logger.warning(
-            "VAULTGRAPH_ADMIN_TOKEN not set; generated ephemeral admin token for this process: %s",
-            app.state.admin_token,
+            "VAULTGRAPH_ADMIN_TOKEN not set; admin endpoints use a random token that is not disclosed. "
+            "Set VAULTGRAPH_ADMIN_TOKEN (from a secret store) to use them."
         )
     host = os.getenv("VAULTGRAPH_AI_HOST", "127.0.0.1")
     port = int(os.getenv("VAULTGRAPH_AI_PORT", os.getenv("PORT", "8001")))

@@ -422,10 +422,18 @@ def test_fastapi_auth_isolation_vault_root_and_approval_flow(tmp_path: Path) -> 
     wrong_reason = {**tax_q, "stated_reason": "Exfiltrating tax return to third party"}
     assert client.post("/ai/query", json=wrong_reason).json()["answer_facts"] == []
 
-    # Matching agent + query + stated_reason consumes the one-time grant; subsequent retry blocks again
-    r_retry = client.post("/ai/query", json=tax_q).json()
-    assert any("118,450" in f for f in r_retry["answer_facts"])
+    # An anonymous caller replaying the exact request tuple without the requester's capability gets nothing
     assert client.post("/ai/query", json=tax_q).json()["answer_facts"] == []
+
+    # The redemption token alone is not enough either: agent/query/reason must still match
+    tokens = [p["redemption_token"] for p in r_ask["pending_approvals"]]
+    assert all(tokens)
+    assert client.post("/ai/query", json={**wrong_reason, "redemption_tokens": tokens}).json()["answer_facts"] == []
+
+    # Original requester (matching tuple + token) consumes the one-time grant; subsequent retry blocks again
+    r_retry = client.post("/ai/query", json={**tax_q, "redemption_tokens": tokens}).json()
+    assert any("118,450" in f for f in r_retry["answer_facts"])
+    assert client.post("/ai/query", json={**tax_q, "redemption_tokens": tokens}).json()["answer_facts"] == []
 
     # 7. Dynamic sensitivity elevation via authenticated PATCH /ai/files/{id}
     patch_resp = client.patch("/ai/files/f_eng_arch", headers=ADMIN_HEADERS, json={"sensitivity": "SECRET"})

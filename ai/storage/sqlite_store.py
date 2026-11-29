@@ -74,13 +74,17 @@ class SQLiteVaultBackend:
         self._ensure_column_unlocked("workspaces", "require_customer_scope", "INTEGER NOT NULL DEFAULT 0")
         self._ensure_column_unlocked("files", "customer_id", "TEXT")
         self._ensure_column_unlocked("files", "case_id", "TEXT")
+        self._ensure_column_unlocked("files", "sensitivity_inherited", "INTEGER NOT NULL DEFAULT 0")
         self._ensure_column_unlocked("audit_events", "user_id", "TEXT")
         self._ensure_column_unlocked("audit_events", "session_id", "TEXT")
         self._ensure_column_unlocked("audit_events", "customer_id", "TEXT")
         self._ensure_column_unlocked("audit_events", "case_id", "TEXT")
+        self._ensure_column_unlocked("audit_events", "agent_verified", "INTEGER")
         self._ensure_column_unlocked("approval_requests", "user_id", "TEXT")
         self._ensure_column_unlocked("approval_requests", "customer_id", "TEXT")
         self._ensure_column_unlocked("approval_requests", "case_id", "TEXT")
+        self._ensure_column_unlocked("approval_requests", "redemption_hash", "TEXT")
+        self._ensure_column_unlocked("approval_grants", "redemption_hash", "TEXT")
 
     def _ensure_column_unlocked(self, table: str, column: str, col_def: str) -> None:
         cols = {row["name"] for row in self._conn.execute(f"PRAGMA table_info({table})").fetchall()}
@@ -163,6 +167,7 @@ class SQLiteVaultBackend:
                     "filename": r["filename"],
                     "workspace_id": r["workspace_id"],
                     "sensitivity": r["sensitivity"],
+                    "sensitivity_inherited": bool(r["sensitivity_inherited"]),
                     "mcp_enabled": bool(r["mcp_enabled"]),
                     "customer_id": r["customer_id"],
                     "case_id": r["case_id"],
@@ -266,12 +271,13 @@ class SQLiteVaultBackend:
 
             self._conn.executemany(
                 "INSERT INTO files ("
-                "file_id, workspace_id, filename, storage_path, sensitivity, mcp_enabled, "
+                "file_id, workspace_id, filename, storage_path, sensitivity, sensitivity_inherited, mcp_enabled, "
                 "customer_id, case_id, ingestion_status, updated_at"
-                ") VALUES (?, ?, ?, '', ?, ?, ?, ?, 'INDEXED', ?) "
+                ") VALUES (?, ?, ?, '', ?, ?, ?, ?, ?, 'INDEXED', ?) "
                 "ON CONFLICT(file_id) DO UPDATE SET "
                 "workspace_id=excluded.workspace_id, filename=excluded.filename, "
-                "sensitivity=excluded.sensitivity, mcp_enabled=excluded.mcp_enabled, "
+                "sensitivity=excluded.sensitivity, sensitivity_inherited=excluded.sensitivity_inherited, "
+                "mcp_enabled=excluded.mcp_enabled, "
                 "customer_id=excluded.customer_id, case_id=excluded.case_id, "
                 "ingestion_status='INDEXED', updated_at=excluded.updated_at",
                 [
@@ -280,6 +286,7 @@ class SQLiteVaultBackend:
                         f["workspace_id"],
                         f["filename"],
                         f["sensitivity"],
+                        1 if f.get("sensitivity_inherited", False) else 0,
                         1 if f.get("mcp_enabled", True) else 0,
                         f.get("customer_id"),
                         f.get("case_id"),
@@ -342,8 +349,8 @@ class SQLiteVaultBackend:
             self._conn.execute(
                 "INSERT OR REPLACE INTO audit_events ("
                 "request_id, timestamp, agent_client, user_id, session_id, "
-                "query, stated_reason, workspace_id, customer_id, case_id, results_json"
-                ") VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                "query, stated_reason, workspace_id, customer_id, case_id, results_json, agent_verified"
+                ") VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
                 (
                     event["request_id"],
                     event["timestamp"],
@@ -356,6 +363,7 @@ class SQLiteVaultBackend:
                     event.get("customer_id"),
                     event.get("case_id"),
                     self._enc_str(results_serialized),
+                    None if event.get("agent_verified") is None else int(bool(event["agent_verified"])),
                 ),
             )
 
@@ -380,6 +388,7 @@ class SQLiteVaultBackend:
                         "customer_id": r["customer_id"],
                         "case_id": r["case_id"],
                         "results": json.loads(self._dec_str(r["results_json"])),
+                        "agent_verified": None if r["agent_verified"] is None else bool(r["agent_verified"]),
                     }
                 )
             return out
@@ -397,8 +406,8 @@ class SQLiteVaultBackend:
                 "INSERT INTO approval_requests ("
                 "approval_id, request_id, fact_id, agent_client, user_id, query, stated_reason, "
                 "workspace_id, customer_id, case_id, file_id, sensitivity, candidate_fact, "
-                "status, created_at, expires_at, resolved_at"
-                ") VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) "
+                "status, created_at, expires_at, resolved_at, redemption_hash"
+                ") VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) "
                 "ON CONFLICT(approval_id) DO UPDATE SET "
                 "status=excluded.status, resolved_at=excluded.resolved_at",
                 (
@@ -419,6 +428,7 @@ class SQLiteVaultBackend:
                     item["created_at"],
                     item["expires_at_iso"],
                     item.get("resolved_at"),
+                    item.get("redemption_hash"),
                 ),
             )
 
@@ -458,6 +468,7 @@ class SQLiteVaultBackend:
                         "sensitivity": r["sensitivity"],
                         "candidate_fact": self._dec_str(r["candidate_fact"]),
                         "status": r["status"],
+                        "redemption_hash": r["redemption_hash"],
                     }
                 )
             return out
@@ -467,8 +478,8 @@ class SQLiteVaultBackend:
             self._conn.execute(
                 "INSERT OR REPLACE INTO approval_grants ("
                 "approval_id, fact_id, agent_client, user_id, workspace_id, customer_id, case_id, "
-                "sensitivity, query_norm, reason_norm, expires_at"
-                ") VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                "sensitivity, query_norm, reason_norm, expires_at, redemption_hash"
+                ") VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
                 (
                     grant["approval_id"],
                     grant["fact_id"],
@@ -481,12 +492,17 @@ class SQLiteVaultBackend:
                     self._enc_str(grant["query_norm"]),
                     self._enc_str(grant["reason_norm"]),
                     float(grant["expires_at"]),
+                    grant.get("redemption_hash"),
                 ),
             )
 
     def delete_approval_grant(self, approval_id: str) -> None:
         with self._lock, self._conn:
             self._conn.execute("DELETE FROM approval_grants WHERE approval_id = ?", (approval_id,))
+
+    def delete_approval_request(self, approval_id: str) -> None:
+        with self._lock, self._conn:
+            self._conn.execute("DELETE FROM approval_requests WHERE approval_id = ?", (approval_id,))
 
     def load_approval_grants(self) -> list[dict[str, Any]]:
         with self._lock:
@@ -504,6 +520,7 @@ class SQLiteVaultBackend:
                     "query_norm": self._dec_str(r["query_norm"]),
                     "reason_norm": self._dec_str(r["reason_norm"]),
                     "expires_at": float(r["expires_at"]),
+                    "redemption_hash": r["redemption_hash"],
                 }
                 for r in rows
             ]

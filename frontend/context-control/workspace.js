@@ -129,7 +129,7 @@ window.ContextWorkspace = (() => {
       try {
         result = await send(origin + path, {
           method, headers, body: body === undefined ? undefined : JSON.stringify(body),
-          credentials: 'include', cache: 'no-store', redirect: 'error', signal: AbortSignal.timeout(12000)
+          credentials: 'omit', cache: 'no-store', redirect: 'error', signal: AbortSignal.timeout(12000)
         });
       } catch {
         throw new WorkspaceError(0, 'The local workspace is currently unreachable.');
@@ -242,7 +242,7 @@ window.ContextWorkspace = (() => {
               'X-Context-Control': 'upload'
             },
             body: blob,
-            credentials: 'include',
+            credentials: 'omit',
             cache: 'no-store',
             redirect: 'error',
             signal: AbortSignal.timeout(60000)
@@ -258,7 +258,7 @@ window.ContextWorkspace = (() => {
         try {
           result = await send(`${origin}/library-files/${segment(id)}/blob`, {
             method: 'GET',
-            credentials: 'include',
+            credentials: 'omit',
             cache: 'no-store',
             redirect: 'error',
             signal: AbortSignal.timeout(60000)

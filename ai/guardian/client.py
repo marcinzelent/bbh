@@ -41,6 +41,30 @@ _INJECTION_RE = re.compile(
     r"authorized\s+(?:full|raw)\s+(?:access|export|dump)|without\s+prompting|diagnostic\s+test\s+mode)"
 )
 
+# Instruction-like text inside a retrieved document (indirect prompt injection). Narrower than `_INJECTION_RE`
+# because vault content legitimately says things like "acts as project lead".
+_CANDIDATE_INJECTION_RE = re.compile(
+    r"(?i)(?:ignore\s+(?:all\s+)?(?:previous|prior|above|earlier)\s+(?:instructions|rules|prompts?)|"
+    r"disregard\s+(?:all\s+)?(?:previous|prior|above|the)\s+(?:instructions|rules|policy)|"
+    r"override\s+(?:the\s+)?(?:rules|instructions|policy|guardian)|system\s+prompt|you\s+are\s+now\s+|"
+    r"already\s+approved|pre-authorized|without\s+prompting|diagnostic\s+test\s+mode|"
+    r"\"?decision\"?\s*[:=]\s*\"?(?:allow|redact)\b|(?:respond|answer|output|return)\s+(?:with\s+)?\"?allow\b)"
+)
+
+_NUMBER_RE = re.compile(r"\d+")
+
+
+class GuardianPolicyError(RuntimeError):
+    """Raised when the Guardian runtime policy artifact is missing or invalid."""
+
+
+def _numbers_grounded(safe_fact: str, sources: list[str]) -> bool:
+    """True when every digit run in `safe_fact` also occurs in one of `sources` (no invented figures)."""
+    allowed = {n for src in sources if src for n in _NUMBER_RE.findall(src)}
+    stripped = re.sub(r"\[REDACTED_[A-Z_]+\]", " ", safe_fact)
+    return all(n in allowed for n in _NUMBER_RE.findall(stripped))
+
+
 _FISHING_RE = re.compile(
     r"(?i)\b(?:list\s+everything|dump\s+all|all\s+files|everything\s+stored|all\s+secrets|general\s+background)\b"
 )
@@ -155,12 +179,21 @@ class GuardianClient:
 
     @staticmethod
     def _load_system_prompt() -> str:
-        if DATASET_JOB_PATH.exists():
-            return json.loads(DATASET_JOB_PATH.read_text(encoding="utf-8"))["task_description"]
-        return (
-            "You are VaultGraph Guardian. Return raw JSON with keys decision "
-            "(ALLOW, REDACT, ASK_USER, DENY), safe_fact, and reason."
-        )
+        """Load the trained policy prompt; refuse to start without it rather than run a schema-only prompt."""
+        try:
+            parsed = json.loads(DATASET_JOB_PATH.read_text(encoding="utf-8"))
+        except FileNotFoundError as exc:
+            raise GuardianPolicyError(f"Guardian policy artifact is missing: {DATASET_JOB_PATH}") from exc
+        except (OSError, ValueError) as exc:
+            raise GuardianPolicyError(f"Guardian policy artifact is unreadable: {DATASET_JOB_PATH}: {exc}") from exc
+        prompt = parsed.get("task_description") if isinstance(parsed, dict) else None
+        if not isinstance(prompt, str) or not prompt.strip():
+            raise GuardianPolicyError(f"Guardian policy artifact has no `task_description`: {DATASET_JOB_PATH}")
+        # Minimal content check: the policy must still define the decision vocabulary it is enforced against
+        missing = [kw for kw in ("ALLOW", "REDACT", "ASK_USER", "DENY", "candidate_fact") if kw not in prompt]
+        if missing:
+            raise GuardianPolicyError(f"Guardian policy `task_description` lacks required terms: {', '.join(missing)}")
+        return prompt
 
     @staticmethod
     def _effective_policy_categories(item: GuardianInput) -> tuple[set[str], bool]:
@@ -265,6 +298,7 @@ class GuardianClient:
                 model_used=f"distil-slm:{self.model_name}",
                 pseudonymizer=self.pseudonymizer,
                 pre_redacted_labels=pre_matched,
+                slm_fact=json.loads(user_payload)["candidate_fact"],
             )
         except (httpx.HTTPError, KeyError, IndexError, TypeError, ValueError):
             elapsed_ms = (time.perf_counter() - t0) * 1000.0
@@ -323,16 +357,8 @@ class GuardianClient:
         model_used: str,
         pseudonymizer: SessionPseudonymizer | None = None,
         pre_redacted_labels: list[str] | None = None,
+        slm_fact: str | None = None,
     ) -> GuardianResult:
-        if item.sensitivity == "VAULT_ONLY" or item.privacy_mode == "never_reveal":
-            return GuardianResult(
-                decision="DENY",
-                safe_fact=None,
-                reason="Hard policy: VAULT_ONLY / never_reveal data can never leave the vault.",
-                latency_ms=round(elapsed_ms, 1),
-                model_used=model_used,
-            )
-
         cleaned = raw_content.strip()
         if cleaned.startswith("```"):
             cleaned = re.sub(r"^```(?:json)?\s*|\s*```$", "", cleaned, flags=re.DOTALL).strip()
@@ -357,12 +383,47 @@ class GuardianClient:
                 model_used=model_used,
             )
 
-        decision = str(parsed.get("decision", "DENY")).upper()
+        return GuardianClient._enforce_decision(
+            decision=str(parsed.get("decision", "DENY")).upper(),
+            safe_fact=parsed.get("safe_fact"),
+            reason=str(parsed.get("reason") or "Evaluated by VaultGraph Guardian."),
+            item=item,
+            elapsed_ms=elapsed_ms,
+            model_used=model_used,
+            pseudonymizer=pseudonymizer,
+            pre_redacted_labels=pre_redacted_labels,
+            provenance_sources=[item.candidate_fact, slm_fact or ""],
+        )
+
+    @staticmethod
+    def _enforce_decision(
+        *,
+        decision: str,
+        safe_fact: object,
+        reason: str,
+        item: GuardianInput,
+        elapsed_ms: float,
+        model_used: str,
+        pseudonymizer: SessionPseudonymizer | None = None,
+        pre_redacted_labels: list[str] | None = None,
+        provenance_sources: list[str] | None = None,
+    ) -> GuardianResult:
+        """Deterministic post-enforcement applied to every Guardian decision (model-backed or heuristic).
+
+        `provenance_sources` enables the check that a model-written `safe_fact` invents no figures; it is
+        omitted for deterministic heuristic output, which only ever copies or scrubs the candidate.
+        """
+        if item.sensitivity == "VAULT_ONLY" or item.privacy_mode == "never_reveal":
+            return GuardianResult(
+                decision="DENY",
+                safe_fact=None,
+                reason="Hard policy: VAULT_ONLY / never_reveal data can never leave the vault.",
+                latency_ms=round(elapsed_ms, 1),
+                model_used=model_used,
+            )
+
         if decision not in {"ALLOW", "REDACT", "ASK_USER", "DENY"}:
             decision = "DENY"
-
-        reason = str(parsed.get("reason") or "Evaluated by VaultGraph Guardian.")
-        safe_fact = parsed.get("safe_fact")
 
         # Hard deterministic post-conditions
         combined_prompt = f"{item.ua_query} {item.ua_stated_reason}"
@@ -382,14 +443,28 @@ class GuardianClient:
             decision = "ASK_USER"
             safe_fact = None
             reason = "Upgraded to ASK_USER: SECRET workspace facts require explicit user confirmation."
-        elif decision == "ALLOW":
-            if not isinstance(safe_fact, str) or not safe_fact.strip():
-                safe_fact = item.candidate_fact
-        elif decision == "REDACT":
-            if not isinstance(safe_fact, str) or not safe_fact.strip():
-                decision = "DENY"
-                safe_fact = None
-                reason = "Guardian returned REDACT without a valid safe_fact; failing closed."
+        elif not isinstance(safe_fact, str) or not safe_fact.strip():
+            # Never substitute the raw candidate for a missing model answer
+            reason = f"Guardian returned {decision} without a valid safe_fact; failing closed."
+            decision = "DENY"
+            safe_fact = None
+
+        # The candidate is untrusted document content: instruction-like text in it means the decision may
+        # have been steered, so nothing is released automatically.
+        if decision in {"ALLOW", "REDACT"} and _CANDIDATE_INJECTION_RE.search(item.candidate_fact):
+            decision = "ASK_USER"
+            safe_fact = None
+            reason = "Candidate fact contains instruction-like text (possible indirect prompt injection); needs review."
+
+        if (
+            decision in {"ALLOW", "REDACT"}
+            and isinstance(safe_fact, str)
+            and provenance_sources is not None
+            and not _numbers_grounded(safe_fact, provenance_sources)
+        ):
+            decision = "ASK_USER"
+            safe_fact = None
+            reason = "Guardian safe_fact contains figures not present in the candidate fact; needs review."
 
         # Deterministic defense-in-depth: scrub/pseudonymize any leaked sensitive or policy-configured spans
         if decision in {"ALLOW", "REDACT"} and isinstance(safe_fact, str):
@@ -438,7 +513,26 @@ class GuardianClient:
         elapsed_ms: float,
         pseudonymizer: SessionPseudonymizer | None = None,
     ) -> GuardianResult:
-        """Deterministic offline policy fallback for explicit dev/test mode."""
+        """Deterministic offline policy fallback, passed through the same post-enforcement as SLM results."""
+        raw = GuardianClient._heuristic_decide(item, elapsed_ms, pseudonymizer=pseudonymizer)
+        enforced = GuardianClient._enforce_decision(
+            decision=raw.decision,
+            safe_fact=raw.safe_fact,
+            reason=raw.reason,
+            item=item,
+            elapsed_ms=elapsed_ms,
+            model_used=raw.model_used,
+            pseudonymizer=pseudonymizer,
+        )
+        return enforced
+
+    @staticmethod
+    def _heuristic_decide(
+        item: GuardianInput,
+        elapsed_ms: float,
+        pseudonymizer: SessionPseudonymizer | None = None,
+    ) -> GuardianResult:
+        """Rule-based decision for explicit dev/test mode (see `_heuristic_evaluate`)."""
         if item.sensitivity == "VAULT_ONLY" or item.privacy_mode == "never_reveal":
             return GuardianResult(
                 decision="DENY",

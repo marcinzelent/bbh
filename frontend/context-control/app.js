@@ -767,7 +767,8 @@
     if (!thread.messages.length || thread.closedAt) return;
     thread.closedAt = api.now();
     rememberChats();
-    if (history.automatic && can('writeDocuments') && !thread.messages.some(message => originalDependencies(message).length)) {
+    if (history.automatic && can('writeDocuments') && !thread.messages.some(message => originalDependencies(message).length)
+      && chats.canCaptureAutomatically(thread, state.docs)) {
       const key = historyKey;
       const runtime = state.settings.runtime;
       const targets = chats.allowedTargets(thread, state.docs);
@@ -1147,13 +1148,31 @@
     setTimeout(() => URL.revokeObjectURL(url), 1000);
   }
 
+  // Modal markup is assembled from many templates; parse it inertly and strip anything executable so a
+  // value that missed `e()` cannot run script in the dialog.
+  const unsafeTags = new Set(['script', 'iframe', 'frame', 'frameset', 'object', 'embed', 'base', 'meta', 'link', 'style', 'portal', 'noscript']);
+  const urlAttributes = new Set(['href', 'src', 'srcset', 'action', 'formaction', 'xlink:href', 'poster', 'data', 'background', 'ping']);
+  const unsafeUrl = value => /^(?:javascript|vbscript|data):/i.test(String(value).replace(/[\u0000-\u0020]+/g, ''));
+  function safeFragment(markup) {
+    const template = document.createElement('template');
+    template.innerHTML = markup; // inert: <template> content runs no scripts and loads nothing
+    for (const node of [...template.content.querySelectorAll('*')]) {
+      if (unsafeTags.has(node.localName)) { node.remove(); continue; }
+      for (const { name, value } of [...node.attributes]) {
+        const attr = name.toLowerCase();
+        if (attr.startsWith('on') || attr === 'srcdoc' || (urlAttributes.has(attr) && unsafeUrl(value))) node.removeAttribute(name);
+      }
+    }
+    return template.content;
+  }
+
   function modal(kind, title, detail, body, footer = '') {
     ui.modal = kind;
     dialog.className = ['document', 'audit', 'suggestion', 'collection', 'collection-review', 'file-proposal'].includes(kind) ? 'wide-dialog' : '';
-    dialog.innerHTML = `<div class="dialog-top">
+    dialog.replaceChildren(safeFragment(`<div class="dialog-top">
       <div class="dialog-heading"><h2 id="dialog-title">${e(title)}</h2>${detail ? `<p>${detail}</p>` : ''}</div>
       ${iconButton('close', 'close', 'Close')}
-    </div><div class="dialog-body">${body}</div>${footer ? `<div class="dialog-footer">${footer}</div>` : ''}`;
+    </div><div class="dialog-body">${body}</div>${footer ? `<div class="dialog-footer">${footer}</div>` : ''}`));
     if (!dialog.open) dialog.showModal();
     $('.dialog-body', dialog).scrollTop = 0;
   }
@@ -1500,7 +1519,7 @@
     const target = $('#search-results');
     const query = input.value.trim();
     if (!gateway || !query) {
-      target.innerHTML = renderSearchResults(gateway ? state.docs : searchDocuments(query));
+      target.replaceChildren(safeFragment(renderSearchResults(gateway ? state.docs : searchDocuments(query))));
       return;
     }
     const client = gateway;
@@ -1508,7 +1527,7 @@
     searchTimer = setTimeout(async () => {
       try {
         const matches = await client.search(query);
-        if (input.isConnected && client === gateway && input.value.trim() === query && dialog.open) target.innerHTML = renderSearchResults(matches);
+        if (input.isConnected && client === gateway && input.value.trim() === query && dialog.open) target.replaceChildren(safeFragment(renderSearchResults(matches)));
       } catch (error) {
         if (input.isConnected && client === gateway && input.value.trim() === query && dialog.open) target.innerHTML = `<p class="inline-error" role="alert">${e(error.message)}</p>`;
       }
@@ -2483,7 +2502,7 @@
         const uploadedContext = [...attachedContext, ...matching];
         const usedAttachments = new Set(attachedContext.map(section => section.originalId));
         const sources = [...new Map([...uploadedContext, ...context].map(section => [section.docId,
-          { id: section.docId, name: section.name, original: Boolean(section.originalId) }])).values()];
+          { id: section.docId, name: section.name, original: Boolean(section.originalId), ...(section.level ? { level: section.level } : {}) }])).values()];
         const previousMessages = thread.messages.filter(item => item === message || originalDependencies(item).every(id => byId.has(id)));
         const fileSources = [...new Set([
           ...uploadedContext.map(section => section.originalId),
@@ -2792,7 +2811,7 @@
     if (control.form?.id === 'upload-form' && control.name === 'files') {
       const list = $('.upload-selection', control.form);
       const files = [...control.files];
-      list.innerHTML = files.slice(0, attachments.batchLimit).map(file => `<li>${icon('attachment', 14)}<span>${e(file.name)}</span><small>${fileSize(file.size)}</small></li>`).join('');
+      list.replaceChildren(safeFragment(files.slice(0, attachments.batchLimit).map(file => `<li>${icon('attachment', 14)}<span>${e(file.name)}</span><small>${fileSize(file.size)}</small></li>`).join('')));
       list.hidden = !files.length;
       $('.form-error', control.form).hidden = true;
       return;
