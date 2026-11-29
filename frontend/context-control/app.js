@@ -722,8 +722,8 @@
     if (inChatArea()) scrollChat();
   }
 
-  function resizeLandingPrompt(input) {
-    if (!input?.closest('.start-welcome')) return;
+  function resizeChatPrompt(input) {
+    if (!input) return;
     input.style.height = 'auto';
     input.style.height = `${input.scrollHeight}px`;
   }
@@ -732,7 +732,7 @@
     const input = $('#chat-input');
     if (!input) return;
     input.value = ui.chatDraft;
-    resizeLandingPrompt(input);
+    resizeChatPrompt(input);
     return input;
   }
 
@@ -2057,7 +2057,7 @@
     const input = event.target;
     if (input.id === 'chat-input') {
       ui.chatDraft = input.value;
-      resizeLandingPrompt(input);
+      resizeChatPrompt(input);
     }
     if (input.id === 'search-input') searchInput(input);
     if (input.id === 'history-query') {
@@ -2143,7 +2143,7 @@
   new ResizeObserver(([{ contentRect }]) => {
     if (contentRect.width === mainWidth) return;
     mainWidth = contentRect.width;
-    requestAnimationFrame(() => resizeLandingPrompt($('#chat-input')));
+    requestAnimationFrame(() => resizeChatPrompt($('#chat-input')));
   }).observe(main);
   route();
   if (gateway) refreshWorkspace();
