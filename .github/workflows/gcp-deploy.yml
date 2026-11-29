@@ -183,20 +183,26 @@ jobs:
           DEPLOY_REGION: ${{ vars.GCP_REGION }}
           COMMIT_SHA: ${{ github.sha }}
         run: |
-          curl -fsS "${SERVICE_URL}/healthz" | grep -qx "ok"
           curl -fsS "${SERVICE_URL}/context-control/" | grep -Eq "<title>(Vaultr|Context Control)</title>"
           curl -fsS "${SERVICE_URL}/workbench" | grep -qi "VaultGraph"
 
           # Wait briefly for llama-server to finish loading the 0.8B GGUF model
-          for _ in $(seq 1 20); do
+          SLM_READY=0
+          for _ in $(seq 1 25); do
             HEALTH="$(curl -fsS "${SERVICE_URL}/health" || true)"
             if echo "${HEALTH}" | grep -q '"guardian_server_reachable":true'; then
               echo "Guardian SLM is online!"
+              SLM_READY=1
               break
             fi
             sleep 2
           done
           curl -fsS "${SERVICE_URL}/health"
+          echo ""
+          if [ "${SLM_READY}" -ne 1 ]; then
+            echo "Guardian SLM did not become reachable in time." >&2
+            exit 1
+          fi
 
           # Verify Streamable HTTP MCP endpoint for Claude & ChatGPT
           curl -fsS -X POST "${SERVICE_URL}/mcp" \
@@ -210,6 +216,12 @@ jobs:
             -H "Accept: application/json, text/event-stream" \
             -d '{"jsonrpc":"2.0","id":2,"method":"tools/list","params":{}}' \
             | grep -q '"query_knowledge_graph"'
+
+          curl -fsS -X POST "${SERVICE_URL}/mcp" \
+            -H "Content-Type: application/json" \
+            -H "Accept: application/json, text/event-stream" \
+            -d '{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"list_workspaces","arguments":{}}}' \
+            | grep -q '"public-marketing"'
 
           {
             echo "### VaultGraph Full Stack Deployed to Cloud Run"

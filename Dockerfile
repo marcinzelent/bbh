@@ -1,8 +1,6 @@
-# Stage 1: Official llama.cpp server binary (CPU-ready for Cloud Run)
-FROM ghcr.io/ggml-org/llama.cpp:server AS llama-server
-
-# Stage 2: Unified VaultGraph runtime (Context Control UI + AI/KG/MCP API + Dev Workbench + Guardian 0.8B SLM)
-FROM python:3.12-slim
+# Unified VaultGraph runtime on official llama.cpp server base (Ubuntu 24.04)
+# Guarantees 100% ABI compatibility for llama-server + Python 3.12 + ClickHouse chDB
+FROM ghcr.io/ggml-org/llama.cpp:server
 
 ENV PYTHONDONTWRITEBYTECODE=1 \
     PYTHONUNBUFFERED=1 \
@@ -16,28 +14,28 @@ ENV PYTHONDONTWRITEBYTECODE=1 \
     VAULTGRAPH_PUBLIC_MODE=true \
     VAULTGRAPH_ENABLE_WORKBENCH=true \
     VAULTGRAPH_SEED_MOCK=true \
-    VAULTGRAPH_DB_PATH=/app/data/vaultgraph.db \
-    VAULTGRAPH_VAULT_ROOT=/app/data/vault \
-    VAULTGRAPH_CHDB_PATH=/app/data/chdb \
-    LD_LIBRARY_PATH=/opt/llama
+    VAULTGRAPH_DB_PATH=/srv/vaultgraph/data/vaultgraph.db \
+    VAULTGRAPH_VAULT_ROOT=/srv/vaultgraph/data/vault \
+    VAULTGRAPH_CHDB_PATH=/srv/vaultgraph/data/chdb \
+    GUARDIAN_MODEL_PATH=/srv/vaultgraph/ai/guardian/models/guardian-0.8b-q8_0.gguf \
+    LD_LIBRARY_PATH=/opt/llama \
+    PATH="/opt/venv/bin:${PATH}"
+
+# Preserve llama-server and its shared libraries before switching WORKDIR
+RUN mkdir -p /opt/llama && cp -a /app/* /opt/llama/
 
 RUN apt-get update && apt-get install -y --no-install-recommends \
     curl \
-    libgomp1 \
     poppler-utils \
+    python3 \
+    python3-pip \
+    python3-venv \
     && rm -rf /var/lib/apt/lists/*
 
-# Copy llama-server binary and shared libraries
-RUN mkdir -p /opt/llama /app/ai/guardian/models /app/data/vault /app/data/chdb
-COPY --from=llama-server /app/llama-server /opt/llama/llama-server
-COPY --from=llama-server /app/*.so* /opt/llama/
-
-WORKDIR /app
-
-# Install Python dependencies (core + MCP + embedded ClickHouse chDB)
-COPY ai/pyproject.toml /app/ai/pyproject.toml
-RUN pip install --no-cache-dir --upgrade pip && \
-    pip install --no-cache-dir \
+# Create isolated Python venv and install VaultGraph dependencies
+RUN python3 -m venv /opt/venv && \
+    /opt/venv/bin/pip install --no-cache-dir --upgrade pip && \
+    /opt/venv/bin/pip install --no-cache-dir \
       "fastapi>=0.115.0" \
       "uvicorn[standard]>=0.32.0" \
       "pydantic>=2.9.0" \
@@ -49,17 +47,20 @@ RUN pip install --no-cache-dir --upgrade pip && \
       "chdb>=4.0.0" \
       "pypdf>=5.0.0"
 
-# Copy application code, frontend, mock dataset generator, and Guardian dataset
-COPY ai /app/ai
-COPY frontend /app/frontend
-COPY database /app/database
-COPY data/mock_company /app/data/mock_company
-COPY deploy/gcp/start.sh /app/deploy/gcp/start.sh
-RUN chmod +x /app/deploy/gcp/start.sh
+WORKDIR /srv/vaultgraph
+RUN mkdir -p /srv/vaultgraph/ai/guardian/models /srv/vaultgraph/data/vault /srv/vaultgraph/data/chdb
+
+# Copy application code, frontend, mock dataset generator, and Guardian model
+COPY ai /srv/vaultgraph/ai
+COPY frontend /srv/vaultgraph/frontend
+COPY database /srv/vaultgraph/database
+COPY data/mock_company /srv/vaultgraph/data/mock_company
+COPY deploy/gcp/start.sh /srv/vaultgraph/deploy/gcp/start.sh
+RUN chmod +x /srv/vaultgraph/deploy/gcp/start.sh
 
 EXPOSE 8080
 
-HEALTHCHECK --interval=30s --timeout=5s --start-period=10s --retries=3 \
-  CMD curl -fsS http://127.0.0.1:${PORT}/healthz >/dev/null || exit 1
+HEALTHCHECK --interval=30s --timeout=5s --start-period=15s --retries=3 \
+  CMD curl -fsS http://127.0.0.1:${PORT}/health >/dev/null || exit 1
 
-ENTRYPOINT ["/app/deploy/gcp/start.sh"]
+ENTRYPOINT ["/srv/vaultgraph/deploy/gcp/start.sh"]

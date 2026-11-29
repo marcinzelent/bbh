@@ -3,17 +3,55 @@ set -euo pipefail
 
 PORT="${PORT:-8080}"
 GUARDIAN_PORT="${GUARDIAN_PORT:-8081}"
-MODEL_PATH="${GUARDIAN_MODEL_PATH:-/app/ai/guardian/models/guardian-0.8b-q8_0.gguf}"
+MODEL_PATH="${GUARDIAN_MODEL_PATH:-/srv/vaultgraph/ai/guardian/models/guardian-0.8b-q8_0.gguf}"
 LLAMA_THREADS="${LLAMA_THREADS:-4}"
 PARALLEL_SLOTS="${PARALLEL_SLOTS:-2}"
 CTX_SIZE="${CTX_SIZE:-4096}"
 
-mkdir -p "${VAULTGRAPH_VAULT_ROOT:-/app/data/vault}" "${VAULTGRAPH_CHDB_PATH:-/app/data/chdb}"
+mkdir -p "${VAULTGRAPH_VAULT_ROOT:-/srv/vaultgraph/data/vault}" "${VAULTGRAPH_CHDB_PATH:-/srv/vaultgraph/data/chdb}"
 
-# Seed the corporate mock dataset once if the encrypted SQLite DB does not exist yet
-if [ "${VAULTGRAPH_SEED_MOCK:-true}" = "true" ] && [ ! -f "${VAULTGRAPH_DB_PATH:-/app/data/vaultgraph.db}" ]; then
-  echo "[VaultGraph] Seeding corporate mock dataset into ${VAULTGRAPH_DB_PATH:-/app/data/vaultgraph.db}..."
-  python3 /app/data/mock_company/generate_mock_data.py --ingest || echo "[VaultGraph] Warning: mock seed skipped."
+# Seed the 25-file corporate mock dataset directly into the encrypted SQLite DB on cold start
+if [ "${VAULTGRAPH_SEED_MOCK:-true}" = "true" ] && [ ! -f "${VAULTGRAPH_DB_PATH:-/srv/vaultgraph/data/vaultgraph.db}" ]; then
+  echo "[VaultGraph] Seeding corporate mock dataset into ${VAULTGRAPH_DB_PATH:-/srv/vaultgraph/data/vaultgraph.db}..."
+  python3 - <<'PY' || echo "[VaultGraph] Warning: mock seed skipped."
+import json, os, shutil
+from pathlib import Path
+from ai.kg.store import KnowledgeGraphStore, default_storage_path
+
+mock_dir = Path("/srv/vaultgraph/data/mock_company")
+manifest_path = mock_dir / "manifest.json"
+if not manifest_path.is_file():
+    from data.mock_company.generate_mock_data import generate_all
+    generate_all(mock_dir)
+
+manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+vault_root = Path(os.getenv("VAULTGRAPH_VAULT_ROOT", "/srv/vaultgraph/data/vault")).resolve()
+vault_root.mkdir(parents=True, exist_ok=True)
+store = KnowledgeGraphStore(storage_path=default_storage_path(), allowed_vault_root=vault_root)
+
+for idx, item in enumerate(manifest.get("files", []), start=1):
+    src = mock_dir / item["path"]
+    if not src.is_file():
+        continue
+    file_id = f"f_mock_{idx:02d}"
+    dest = vault_root / f"{file_id}_{item['filename']}"
+    shutil.copy2(src, dest)
+    store.ensure_workspace(
+        workspace_id=item["workspace_id"],
+        default_sensitivity=item["recommended_sensitivity"],
+        mcp_enabled=True,
+        description=f"{item['client']} ({item['workspace_id']})",
+    )
+    store.ingest_file(
+        file_id=file_id,
+        workspace_id=item["workspace_id"],
+        filename=item["filename"],
+        file_path=dest,
+        sensitivity=item["recommended_sensitivity"],
+    )
+print(f"[VaultGraph] Seeded {len(store.files)} files across {len(store.workspaces)} workspaces ({len(store.nodes)} nodes, {len(store.edges)} edges).")
+store.close()
+PY
 fi
 
 # Start Distil Labs Guardian 0.8B SLM (CPU) on internal localhost port
