@@ -82,7 +82,7 @@ def test_gemini_live_mcp_preserves_thought_signatures_and_enforces_guardian_reda
     mcp_client = InProcessMCPClient(dispatcher, owns_dispatcher=True)
 
     captured_requests: list[dict[str, Any]] = []
-    fake_api_key = "AIzaSyFakeTestKey_DoNotLeakInURL"
+    fake_api_key = "test-placeholder-gemini-header-token"
 
     def _mock_gemini_api(request: httpx.Request) -> httpx.Response:
         # Security hygiene: API key must be in x-goog-api-key header, NEVER in URL query string
