@@ -79,6 +79,7 @@ class VaultGraphMCPDispatcher:
         self,
         orchestrator: OrchestratorPipeline | None = None,
         ai_service_url: str | None = None,
+        agent_client: str | None = None,
     ) -> None:
         standalone = os.getenv("VAULTGRAPH_MCP_STANDALONE", "").strip().lower() in {"1", "true", "yes"}
         if orchestrator is not None:
@@ -96,6 +97,8 @@ class VaultGraphMCPDispatcher:
             self.ai_service_url = os.getenv("VAULTGRAPH_AI_URL", DEFAULT_AI_SERVICE_URL).strip().rstrip("/")
             self.orchestrator = None
 
+        configured_client = (agent_client or os.getenv("VAULTGRAPH_MCP_CLIENT_NAME", "")).strip()
+        self.agent_client = configured_client[:128] if configured_client else "mcp-client"
         self._http = httpx.Client(timeout=20.0)
 
     def close(self) -> None:
@@ -134,7 +137,7 @@ class VaultGraphMCPDispatcher:
                         "query": query,
                         "stated_reason": stated_reason,
                         "workspace_id": workspace_id,
-                        "agent_client": "mcp-client",
+                        "agent_client": self.agent_client,
                     },
                 )
                 resp.raise_for_status()
@@ -151,7 +154,7 @@ class VaultGraphMCPDispatcher:
                 query=query,
                 stated_reason=stated_reason,
                 workspace_id=workspace_id,
-                agent_client="mcp-client",
+                agent_client=self.agent_client,
             )
 
         # NEVER return denied raw facts, internal file paths, or `approval_id` capabilities to the Untrusted Agent
@@ -170,6 +173,7 @@ class VaultGraphMCPDispatcher:
             "request_id": raw["request_id"],
             "approved_facts": raw["answer_facts"],
             "pending_user_approvals": sanitized_pending,
+            "redacted_count": sum(1 for ev in raw.get("evaluations", []) if ev["decision"] == "REDACT"),
             "blocked_or_filtered_count": sum(
                 1 for ev in raw.get("evaluations", []) if ev["decision"] in {"DENY", "ASK_USER"}
             ),
@@ -185,6 +189,11 @@ class VaultGraphMCPDispatcher:
             return None
 
         if method == "initialize":
+            client_info = params.get("clientInfo")
+            if isinstance(client_info, dict):
+                raw_name = str(client_info.get("name") or "").strip()
+                if raw_name:
+                    self.agent_client = raw_name[:128]
             return {
                 "jsonrpc": "2.0",
                 "id": msg_id,

@@ -133,10 +133,12 @@ python3 ai/guardian/tools/score_local.py ai/guardian/dataset --port 8080
 3. **VaultGraph App (`BE` + `FE`, `:8000`)**: Local web/desktop UI (`app/`) or standalone Test Workbench (`python3 -m ai.test_app.app` on `:8050`)
 
 ### 3. Run External Gemini 4 MCP Untrusted Agent (Google DeepMind Track)
+Supports **`gemini-4-hydrogen`** (default fast MCP), **`gemini-4-neon`** (balanced reasoning), and **`gemini-4-carbon`** (deep multi-workspace parallel reasoning) strictly outside the local trust boundary over `stdio` MCP (`ai/agents/gemini_ua.py`), plus `GET /ai/agent/status` and `POST /ai/agent/gemini` on `:8001`:
 ```bash
 # Set GEMINI_API_KEY in .env (never committed), then query VaultGraph over MCP
 python3 -m ai.agents.gemini_ua "What are Acme GmbH's payment terms and bank details?" --model hydrogen
-python3 -m ai.agents.gemini_ua "Who leads Project Helios and when is beta?" --model carbon --standalone
+python3 -m ai.agents.gemini_ua "Who leads Project Helios, when is beta, and what is their salary?" --model carbon --standalone
+python3 -m ai.agents.gemini_ua --interactive --model neon --standalone
 
 # Toggle Airplane / Offline Mode (switches seamlessly to local Offline UA Playground with 0 cloud calls)
 python3 -m ai.agents.gemini_ua "Which database port does analytics-service use?" --offline --standalone
@@ -173,7 +175,7 @@ Once the core offline **Distil Labs** pipeline is complete, VaultGraph's modular
 | Side Challenge | Planned Integration Point | Offline Impact |
 | :--- | :--- | :--- |
 | **Aikido — Most Secure Build** | Continuous SAST/SCA/secret scanning on `bbh` repo; zero exposed keys, strict path sanitization & parameterized queries from commit 1. | None (build-time scan) |
-| **Google DeepMind — Best Use of Gemini** | Built-in **Gemini 4 (`Carbon` / `Neon`) Untrusted Agent** connecting to VaultGraph's local `FastMCP` server in the live external query path. | External `UA` only; offline simulator stays intact |
+| **Google DeepMind — Best Use of Gemini** | **Implemented (`ai/agents/gemini_ua.py`)**: Live **Gemini 4 (`Carbon` / `Neon` / `Hydrogen`)** MCP Client Agent with `thoughtSignature` continuity, parallel MCP tool calls, and Distil Labs Guardian redaction. | External `UA` only; switches seamlessly to local Offline UA when offline |
 | **Vonage — Lock It Down with 2FA** | Step-up OTP verification via **Vonage Verify API** when Guardian returns `ASK_USER` on `SECRET` facts or when unlocking a `SECRET` workspace. | Falls back to local GUI approval when offline |
 | **ClickHouse — Best Build on ClickHouse** | Embedded in-process **`chDB` (local ClickHouse)** powering real-time MCP firewall audit analytics & `cosineDistance` vector search. | 100% local & offline |
 | **Tavily — Best Use of Tavily** | Equipping the external Gemini `UA` with `tavily_search` (public web) alongside `vaultgraph_mcp` (gated private KG). | External `UA` only |

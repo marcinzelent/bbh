@@ -21,8 +21,20 @@ from fastapi import Depends, FastAPI, HTTPException, Query, Request
 from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel, Field
 
+from ai.agents.gemini_ua import (
+    DEFAULT_GEMINI_MODEL,
+    GEMINI_MODELS,
+    GeminiAPIError,
+    GeminiRESTClient,
+    GeminiUnavailableError,
+    GeminiUntrustedAgent,
+    InProcessMCPClient,
+    resolve_gemini_api_key,
+    resolve_gemini_model,
+)
 from ai.guardian.client import GuardianClient, SensitivityType
 from ai.kg.store import KnowledgeGraphStore
+from ai.mcp_server.server import VaultGraphMCPDispatcher
 from ai.orchestrator.pipeline import OrchestratorPipeline
 
 logger = logging.getLogger("vaultgraph.api")
@@ -68,6 +80,15 @@ class ApprovalResolutionRequest(BaseModel):
     decision: Literal["APPROVE", "DENY"]
 
 
+class GeminiAgentRequest(BaseModel):
+    prompt: str = Field(..., min_length=1, max_length=4000)
+    model: str = Field(default=DEFAULT_GEMINI_MODEL, min_length=2, max_length=128)
+    workspace_id: str | None = Field(default=None, max_length=128)
+    stated_reason: str | None = Field(default=None, max_length=2000)
+    offline_mode: bool | None = None
+    fallback_to_offline: bool = True
+
+
 def _extract_token(request: Request) -> str:
     header_tok = request.headers.get("X-VaultGraph-Token", "").strip()
     if header_tok:
@@ -83,6 +104,7 @@ def create_app(
     guardian_client: GuardianClient | None = None,
     orchestrator: OrchestratorPipeline | None = None,
     admin_token: str | None = None,
+    gemini_client: GeminiRESTClient | None = None,
 ) -> FastAPI:
     kg_path = Path(os.getenv("VAULTGRAPH_KG_PATH", "./data/kg_state.json"))
     vault_root_env = (os.getenv("VAULTGRAPH_VAULT_ROOT") or "").strip()
@@ -116,6 +138,7 @@ def create_app(
     app.state.orchestrator = orc
     app.state.admin_token = effective_admin_token
     app.state.admin_token_auto_generated = token_auto_generated
+    recent_approved_hints: dict[str, list[dict[str, str]]] = {}
 
     def is_admin(request: Request) -> bool:
         candidate = _extract_token(request)
@@ -309,11 +332,66 @@ def create_app(
     @app.post("/ai/approvals/{approval_id}", dependencies=[Depends(require_admin)])
     def resolve_approval(approval_id: str, req: ApprovalResolutionRequest) -> dict:
         try:
-            return orc.resolve_approval(approval_id=approval_id, approve=(req.decision == "APPROVE"))
+            resolved = orc.resolve_approval(approval_id=approval_id, approve=(req.decision == "APPROVE"))
+            if req.decision == "APPROVE" and str(resolved.get("agent_client", "")).startswith("gemini-ua:"):
+                hint_entry: dict[str, str] = {
+                    "query": str(resolved["query"]),
+                    "stated_reason": str(resolved["stated_reason"]),
+                }
+                if resolved.get("workspace_id"):
+                    hint_entry["workspace_id"] = str(resolved["workspace_id"])
+                recent_approved_hints.setdefault(str(resolved["agent_client"]), []).append(hint_entry)
+            return resolved
         except KeyError as exc:
             raise HTTPException(status_code=404, detail=f"Approval request not found: {approval_id}") from exc
         except ValueError as exc:
             raise HTTPException(status_code=409, detail=str(exc)) from exc
+
+    @app.get("/ai/agent/status")
+    def get_gemini_agent_status() -> dict:
+        configured = bool(gemini_client.is_configured) if gemini_client is not None else bool(resolve_gemini_api_key())
+        offline_env = os.getenv("VAULTGRAPH_OFFLINE_MODE", "").strip().lower() in {"1", "true", "yes", "on"}
+        return {
+            "gemini_configured": configured,
+            "default_model": resolve_gemini_model(),
+            "offline_mode_env": offline_env,
+            "models": list(GEMINI_MODELS.values()),
+        }
+
+    @app.post("/ai/agent/gemini", dependencies=[Depends(require_admin)])
+    def run_gemini_agent(req: GeminiAgentRequest) -> dict:
+        try:
+            resolved_model = resolve_gemini_model(req.model)
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+        agent_client_id = f"gemini-ua:{resolved_model}"
+        hints = recent_approved_hints.pop(agent_client_id, None)
+
+        # Strictly unprivileged MCP dispatcher: Gemini never receives admin_token, approval_id, or raw files
+        dispatcher = VaultGraphMCPDispatcher(orchestrator=orc, agent_client=agent_client_id)
+        mcp_client = InProcessMCPClient(dispatcher, owns_dispatcher=True)
+        try:
+            with GeminiUntrustedAgent(
+                model=resolved_model,
+                mcp_client=mcp_client,
+                gemini_client=gemini_client,
+                offline_mode=req.offline_mode,
+                fallback_to_offline=req.fallback_to_offline,
+            ) as agent:
+                result = agent.run(
+                    req.prompt,
+                    workspace_id=req.workspace_id,
+                    stated_reason_hint=req.stated_reason,
+                    approved_query_hints=hints,
+                )
+            return result.to_dict()
+        except GeminiUnavailableError as exc:
+            raise HTTPException(status_code=503, detail=str(exc)) from exc
+        except GeminiAPIError as exc:
+            raise HTTPException(status_code=502, detail=str(exc)) from exc
+        finally:
+            mcp_client.close()
 
     return app
 

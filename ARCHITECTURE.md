@@ -467,10 +467,18 @@ These extensions are intentionally isolated behind clean boundaries so the team 
   - Parameterized SQL queries, strict Pydantic request schemas, locked CORS origins (`localhost`), and pinned clean dependencies.
 - **Submission Artifact**: Screenshot of the final Aikido Security report showing **0 remaining vulnerabilities**.
 
-### 7.2 Google DeepMind — *Best Use of Gemini* ($3k / $1k / $500 GCP Credits per Member) — *Marcin & Constantin*
-- **Integration**: Build an explicit **Gemini 4 (`Carbon` / `Neon` / `Hydrogen`) MCP Client Agent** (`ai/agents/gemini_ua.py`) acting as the live external **Untrusted Agent (`UA`)**.
-- **Live Core Path**: User gives Gemini 4 a task $\rightarrow$ Gemini 4 invokes VaultGraph's local `FastMCP` tools (`list_workspaces`, `query_knowledge_graph`) $\rightarrow$ local **Distil Labs Guardian SLM** filters/redacts retrieved KG facts $\rightarrow$ Gemini 4 produces the grounded answer without ever touching raw files.
-- **Offline Compatibility**: Lives outside the local vault boundary; toggling Airplane/Offline Mode switches seamlessly to the local Offline UA Playground (`POST /ai/query`).
+### 7.2 Google DeepMind — *Best Use of Gemini* ($3k / $1k / $500 GCP Credits per Member) — *Marcin & Constantin* *(Implemented & Verified Live)*
+- **Module**: `ai/agents/gemini_ua.py` (`python3 -m ai.agents.gemini_ua` / `vaultgraph-gemini-ua`), plus FastAPI endpoints `GET /ai/agent/status` and admin-authenticated `POST /ai/agent/gemini` on `:8001`.
+- **Supported Gemini 4 Models** (`generativelanguage.googleapis.com/v1beta/models/{model}:generateContent` via `x-goog-api-key` header—never in URLs):
+  - `gemini-4-hydrogen` (`--model hydrogen`, default): Low-latency agentic MCP tool calling (~8s end-to-end).
+  - `gemini-4-neon` (`--model neon`): Balanced multi-step reasoning and policy-aware synthesis.
+  - `gemini-4-carbon` (`--model carbon`): Deep deliberate reasoning with parallel multi-workspace MCP tool calls.
+- **Live Core Path & `thoughtSignature` Continuity**:
+  1. User gives Gemini 4 a task $\rightarrow$ Gemini 4 dynamically discovers `list_workspaces` and `query_knowledge_graph` from VaultGraph's MCP server (`StdioMCPClient` spawns `python -m ai.mcp_server.server` with `VAULTGRAPH_ADMIN_TOKEN` and cloud keys stripped from the child process).
+  2. Multi-turn and parallel `functionCall` $\rightarrow$ `functionResponse` loops preserve Gemini 4 `thoughtSignature` and `thought` parts verbatim while keeping internal thinking tokens out of user-facing answers.
+  3. Local **Distil Labs Guardian SLM (`:8080`)** evaluates every candidate fact (`ALLOW` / `REDACT` / `ASK_USER` / `DENY`) and returns sanitized `approved_facts`, `redacted_count`, `blocked_or_filtered_count`, and `pending_user_approvals` (never exposing raw files or `approval_id` capabilities).
+  4. Verified live against `guardian-0.8b-q8_0.gguf` (`:8080`): `gemini-4-hydrogen` (`finance` IBAN `REDACT`), `gemini-4-carbon` (parallel `engineering` + `hr` `ALLOW` + salary `REDACT`), and `gemini-4-neon` (`personal-tax` `SECRET` `ASK_USER` hold) with **0 leaked secrets**.
+- **Seamless Offline Compatibility**: Lives strictly outside the local vault boundary; toggling `--offline` / `VAULTGRAPH_OFFLINE_MODE=true` (or losing Wi-Fi connectivity when `fallback_to_offline=True`) switches seamlessly to the local Offline UA Playground with zero cloud calls.
 
 ### 7.3 Vonage — *Lock It Down with 2FA* (Retro Pixel + $100 Credits) — *Robin & Sam*
 - **Integration**: Hooks directly into the existing `decision == "ASK_USER"` flow (`POST /app/approval-requests`) and `SECRET` workspace unlock actions in `app/backend`.
