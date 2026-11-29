@@ -16,20 +16,28 @@ test('Vaultr design system tokens, local Inter font, and CSP-clean HTML are conf
   assert.ok(fs.existsSync(path.join(root, 'assets/fonts/inter-latin-ext-wght-normal.woff2')));
 
   for (const token of [
-    '--bg-workspace: #FFFFFF',
+    '--vaultr-blue: #0593C6',
+    '--vaultr-white: #FCFFFF',
+    '--bg-workspace: #FCFFFF',
     '--bg-sidebar: #F7F7F7',
     '--bg-secondary: #F4F4F4',
-    '--bg-hover: #EEEEEE',
-    '--bg-selected: #E7E7E7',
-    '--border-subtle: #E5E5E5',
+    '--bg-selected: rgba(5, 147, 198, 0.08)',
+    '--border-subtle: rgba(5, 147, 198, 0.15)',
     '--text-primary: #111111',
     '--text-secondary: #666666',
     '--text-muted: #858585',
-    '--action-primary: #111111'
+    '--action-primary: #0593C6',
+    '--radius-md: 12px',
+    '--radius-lg: 16px'
   ]) {
     assert.ok(css.includes(token), `Missing token: ${token}`);
   }
-  assert.match(css, /\.wordmark\s*\{[\s\S]*?font-weight:\s*800;[\s\S]*?letter-spacing:\s*-0\.065em;[\s\S]*?color:\s*#111111;/);
+  // Shared animated landing background: stationary ribbed glass over moving light, reduced-motion aware
+  assert.match(html, /class="vaultr-backdrop" id="vaultr-backdrop" aria-hidden="true"/);
+  assert.match(css, /\.vaultr-backdrop__glass\s*\{[\s\S]*?repeating-linear-gradient\(90deg/);
+  assert.match(css, /\.vaultr-backdrop__light\s*\{[\s\S]*?animation: vaultr-light-drift 18s/);
+  assert.match(css, /@media \(prefers-reduced-motion: reduce\)\s*\{\s*\.vaultr-backdrop__light/);
+  assert.match(css, /\.wordmark\s*\{[\s\S]*?font-weight:\s*600;[\s\S]*?color:\s*var\(--text-primary\);/);
 });
 
 test('App opens on Welcome screen, transitions into Chat without resetting state, and unifies navigation', async () => {
@@ -174,7 +182,7 @@ test('App opens on Welcome screen, transitions into Chat without resetting state
   assert.ok(nodes['#shell'].classList.contains('welcome-mode'));
   assert.equal(nodes['#sidebar'].innerHTML, '');
   assert.match(nodes['#main'].innerHTML, /Vaultr/);
-  assert.match(nodes['#main'].innerHTML, /Your personal context<br>for AI\. Private by design\./);
+  assert.match(nodes['#main'].innerHTML, /Your personal<br>context for AI\.<br>Private by design\./);
   assert.match(nodes['#main'].innerHTML, /Store your knowledge locally, organise your context, and control what you share with AI\./);
   assert.match(nodes['#main'].innerHTML, /data-action="get-started">Get started<\/button>/);
   assert.doesNotMatch(nodes['#main'].innerHTML, /Learn [Mm]ore/);
