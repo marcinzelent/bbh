@@ -197,8 +197,10 @@ jobs:
           DEPLOY_REGION: ${{ vars.GCP_REGION }}
           COMMIT_SHA: ${{ github.sha }}
         run: |
-          curl -fsS "${SERVICE_URL}/context-control/" | grep -Eq "<title>(Vaultr|Context Control)</title>"
-          curl -fsS "${SERVICE_URL}/workbench" | grep -qi "VaultGraph"
+          UI_HTML="$(curl -fsS "${SERVICE_URL}/context-control/")"
+          echo "${UI_HTML}" | grep -Eq "<title>(Vaultr|Context Control)</title>"
+          WB_HTML="$(curl -fsS "${SERVICE_URL}/workbench")"
+          echo "${WB_HTML}" | grep -qi "VaultGraph"
 
           # Wait briefly for llama-server to finish loading the 0.8B GGUF model
           SLM_READY=0
@@ -218,24 +220,28 @@ jobs:
             exit 1
           fi
 
+          # Verify Cloud Storage is active in Context Control status
+          CC_STATUS="$(curl -fsS "${SERVICE_URL}/context-control/api/v1/status")"
+          echo "${CC_STATUS}" | grep -q '"cloudStorageEnabled":true'
+
           # Verify Streamable HTTP MCP endpoint for Claude & ChatGPT
-          curl -fsS -X POST "${SERVICE_URL}/mcp" \
+          MCP_INIT="$(curl -fsS -X POST "${SERVICE_URL}/mcp" \
             -H "Content-Type: application/json" \
             -H "Accept: application/json, text/event-stream" \
-            -d '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-03-26","capabilities":{},"clientInfo":{"name":"ci-smoke","version":"1.0"}}}' \
-            | grep -q '"vaultgraph-mcp"'
+            -d '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-03-26","capabilities":{},"clientInfo":{"name":"ci-smoke","version":"1.0"}}}')"
+          echo "${MCP_INIT}" | grep -q '"vaultgraph-mcp"'
 
-          curl -fsS -X POST "${SERVICE_URL}/mcp" \
+          MCP_TOOLS="$(curl -fsS -X POST "${SERVICE_URL}/mcp" \
             -H "Content-Type: application/json" \
             -H "Accept: application/json, text/event-stream" \
-            -d '{"jsonrpc":"2.0","id":2,"method":"tools/list","params":{}}' \
-            | grep -q '"query_knowledge_graph"'
+            -d '{"jsonrpc":"2.0","id":2,"method":"tools/list","params":{}}')"
+          echo "${MCP_TOOLS}" | grep -q '"query_knowledge_graph"'
 
-          curl -fsS -X POST "${SERVICE_URL}/mcp" \
+          MCP_WS="$(curl -fsS -X POST "${SERVICE_URL}/mcp" \
             -H "Content-Type: application/json" \
             -H "Accept: application/json, text/event-stream" \
-            -d '{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"list_workspaces","arguments":{}}}' \
-            | grep -q '"public-marketing"'
+            -d '{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"list_workspaces","arguments":{}}}')"
+          echo "${MCP_WS}" | grep -q 'public-marketing'
 
           {
             echo "### VaultGraph Full Stack Deployed to Cloud Run"
