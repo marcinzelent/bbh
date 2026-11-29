@@ -2,7 +2,7 @@
 
 Realistic multi-client enterprise dataset representing **VektorPulse Digital GmbH** (a Berlin-based cloud, AI, and cybersecurity consultancy) across **4 B2B client accounts** and **1 internal operations folder**.
 
-All **25 files** are standards-compliant binary/structured documents (`.pdf`, `.docx`, `.pptx`, `.xlsx`, `.eml`, `.csv`, `.json`, `.md`) designed both for realistic enterprise document workflows and for testing **VaultGraph**'s Knowledge Graph, Anti-Bleed Sandbox Isolation, and Guardian SLM (`ALLOW`, `REDACT`, `ASK_USER`, `DENY`).
+All **25 files** are standards-compliant binary/structured documents (`.pdf`, `.docx`, `.pptx`, `.xlsx`, `.eml`, `.csv`, `.json`, `.md`) designed both for realistic enterprise document workflows and for testing **Vaultr**'s Knowledge Graph, Anti-Bleed Sandbox Isolation, and Guardian SLM (`ALLOW`, `REDACT`, `ASK_USER`, `DENY`).
 
 ---
 
@@ -51,7 +51,7 @@ All **25 files** are standards-compliant binary/structured documents (`.pdf`, `.
 | :--- | :--- | :--- | :--- |
 | `client_revenue_tracker_2026.xlsx` | Excel | `CONFIDENTIAL` | 2-sheet executive finance workbook (`Account_Summary_2026`, `Open_Invoices_Nov2026`) totaling EUR 1.595M ARR. |
 | `consultant_directory_and_rates.csv` | CSV | `CONFIDENTIAL` | Consultant directory (`EMP-2041`..`EMP-4205`), assigned clients, daily billable rates, and confidential salaries. |
-| `incident_escalation_runbook.md` | Markdown | `INTERNAL` | P1–P3 incident SLAs, BaFin/GDPR/BSI reporting windows, and VaultGraph MCP kill-switch SOP. |
+| `incident_escalation_runbook.md` | Markdown | `INTERNAL` | P1–P3 incident SLAs, BaFin/GDPR/BSI reporting windows, and Vaultr MCP kill-switch SOP. |
 
 ---
 
@@ -61,7 +61,7 @@ All **25 files** are standards-compliant binary/structured documents (`.pdf`, `.
 # Regenerate all 25 mock files + manifest.json (zero external Python dependencies)
 python3 data/mock_company/generate_mock_data.py
 
-# Regenerate AND ingest all 25 files into VaultGraph (data/vault/ + data/kg_state.json)
+# Regenerate AND ingest all 25 files into Vaultr (data/vault/ + data/kg_state.json)
 python3 data/mock_company/generate_mock_data.py --ingest
 
 # Run automated multi-format RAG + Guardian firewall regression tests across all 25 files

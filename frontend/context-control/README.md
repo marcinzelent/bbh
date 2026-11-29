@@ -4,13 +4,13 @@ Context Control is a frontend for a shared context library, local AI chat and MC
 
 ## Run locally
 
-From the repository root, start the existing local VaultGraph AI service. The service also serves the frontend and reuses the offline document parsers for PDF, Office and email files.
+From the repository root, start the existing local Vaultr AI service. The service also serves the frontend and reuses the offline document parsers for PDF, Office and email files.
 
 ```sh
 python3 -m ai.api.app
 ```
 
-Open `http://127.0.0.1:8001/context-control/`. When the local VaultGraph service is running on `:8001`, Context Control automatically connects to `/context-control/api/v1` (Workspace, Knowledge Graph & MCP gateway) and `/context-control/api/runtime` (local chat, Markdown organization & chat capture), falling back cleanly to browser-only mode when offline. PDF indexing requires `pdftotext` (Poppler) or the optional `pypdf` dependency. The frontend can also run standalone via `python3 -m http.server 4173 --bind 127.0.0.1` from its source folder. Standalone text files are indexed in the browser. Other supported formats require the VaultGraph parser on localhost. Use the same frontend origin and browser profile to reopen your original files.
+Open `http://127.0.0.1:8001/context-control/`. When the local Vaultr service is running on `:8001`, Context Control automatically connects to `/context-control/api/v1` (Workspace, Knowledge Graph & MCP gateway) and `/context-control/api/runtime` (local chat, Markdown organization & chat capture), falling back cleanly to browser-only mode when offline. PDF indexing requires `pdftotext` (Poppler) or the optional `pypdf` dependency. The frontend can also run standalone via `python3 -m http.server 4173 --bind 127.0.0.1` from its source folder. Standalone text files are indexed in the browser. Other supported formats require the Vaultr parser on localhost. Use the same frontend origin and browser profile to reopen your original files.
 
 Use **Workspace settings** to add the local workspace API and local model endpoint. With no workspace endpoint configured, documents and workspace activity are stored in the browser. If a configured workspace fails to connect, the app shows the connection error. Connected document contents are held in memory. Chat history and the automatic capture preference are stored in the local browser profile, scoped to the API, workspace and person.
 
@@ -31,7 +31,7 @@ gcloud run deploy context-control \
 ## Product flows
 
 - **Home and local chat.** The home page opens with a composer scoped to the full context by default. Select a file to limit the chat to that document. Sending the first message moves the composer to the bottom of a conversation. The menu button opens the library, chat history, dashboard and connections. With a local model connected, the app sends selected excerpts to that service for answers and edit proposals. Without a model, it displays matching excerpts. Dictation uses an installed English language pack or the local transcription service.
-- **Context library.** Select context categories at the top to view their associated original files and open the corresponding Markdown context document (such as `BUSINESS.md` or `CONTEXT.md`) from one unified workspace. Add or drop original files directly into a category, or attach or drop files on Home to save them while chatting. Inbox collects uncategorised originals, and Trash holds removed files whose linked passages are excluded from retrieval until restored. Select any file to inspect its preview, metadata, sensitivity and AI access in the right-hand panel (`MCP + Local AI` syncs the extracted document into the VaultGraph Knowledge Graph under its sensitivity level; `Local only` stores it as `VAULT_ONLY` for local chat without MCP exposure; `No AI access` excludes it from both). Originals and their extracts persist in IndexedDB under the current origin, browser profile, workspace and person. Existing Markdown documents retain search, editing, clipboard sharing, download and combined multi-file editing.
+- **Context library.** Select context categories at the top to view their associated original files and open the corresponding Markdown context document (such as `BUSINESS.md` or `CONTEXT.md`) from one unified workspace. Add or drop original files directly into a category, or attach or drop files on Home to save them while chatting. Inbox collects uncategorised originals, and Trash holds removed files whose linked passages are excluded from retrieval until restored. Select any file to inspect its preview, metadata, sensitivity and AI access in the right-hand panel (`MCP + Local AI` syncs the extracted document into the Vaultr Knowledge Graph under its sensitivity level; `Local only` stores it as `VAULT_ONLY` for local chat without MCP exposure; `No AI access` excludes it from both). Originals and their extracts persist in IndexedDB under the current origin, browser profile, workspace and person. Existing Markdown documents retain search, editing, clipboard sharing, download and combined multi-file editing.
 - **File chat.** A document’s composer is scoped to that file and its conversation. Questions highlight the selected passages when they can be matched unambiguously in the document. Edit requests use that file’s contents and show a proposal for review before saving.
 - **Chat history.** Search and reopen conversations. Save a manual context note or review suggestions from a local model. Optional automatic capture uses the local model to summarize durable information when a conversation is finished and append it to the appropriate Markdown files. A file chat can contribute only to its own file.
 - **Source freshness.** See when sources were checked and which documents need review. A source sync can be requested from the library. The file service detects stale information and schedules checks. Suggestions carry the version they were based on and show the original alongside the proposed text. Applying one requires write access.
@@ -40,7 +40,7 @@ gcloud run deploy context-control \
 
 ## Workspace API
 
-When running with VaultGraph (`python3 -m ai.api.app`), the built-in endpoint is `http://127.0.0.1:8001/context-control/api/v1` (auto-connected on startup). Paths below are relative to that address. The browser accepts loopback HTTP(S) endpoints. The workspace server authenticates local origin/host headers, enforces CSRF protection on writes, and verifies `If-Match` ETags.
+When running with Vaultr (`python3 -m ai.api.app`), the built-in endpoint is `http://127.0.0.1:8001/context-control/api/v1` (auto-connected on startup). Paths below are relative to that address. The browser accepts loopback HTTP(S) endpoints. The workspace server authenticates local origin/host headers, enforces CSRF protection on writes, and verifies `If-Match` ETags.
 
 | Method and path | Contract |
 | --- | --- |
@@ -60,7 +60,7 @@ When running with VaultGraph (`python3 -m ai.api.app`), the built-in endpoint is
 | `GET /suggestions/:id` | Returns suggestion metadata with `original`, `proposed` and `documentVersion`. |
 | `POST /suggestions/:id/decision` | Accepts `{action: "apply" \| "dismiss", documentVersion}` and the suggestion version in `If-Match`. The server checks the underlying file before applying a suggestion. |
 | `POST /sync` | Accepts `{}` to request a source check. Workspace metadata reports progress through `checkedAt`, document freshness and suggestions. |
-| `GET /status` | Returns VaultGraph AI health, Guardian SLM status, encrypted SQLite status and Knowledge Graph counts. |
+| `GET /status` | Returns Vaultr AI health, Guardian SLM status, encrypted SQLite status and Knowledge Graph counts. |
 | `PUT /library-files/:id` | Syncs an indexed Context Library file, sensitivity and AI access (`mcp`, `local` / `VAULT_ONLY`, `off`) with the Knowledge Graph. |
 | `DELETE /library-files/:id` | Removes a trashed or disabled Context Library file from the Knowledge Graph. |
 | `POST /test-request` | Executes a live MCP query (or Gemini 4 Untrusted Agent run) through the Orchestrator and Guardian SLM and returns the resulting `activity` record. |
@@ -79,7 +79,7 @@ Timestamps use ISO 8601. Versions are opaque strings containing letters, digits 
 
 ## Local model service
 
-When running with VaultGraph (`python3 -m ai.api.app`), the built-in local runtime endpoint is `http://127.0.0.1:8001/context-control/api/runtime` (auto-connected on startup, with optional localhost `CONTEXT_CONTROL_LLM_URL` / `CONTEXT_CONTROL_STT_URL` adapters and offline extractive fallbacks). For a separate port, the model service needs CORS configured for the exact frontend origin.
+When running with Vaultr (`python3 -m ai.api.app`), the built-in local runtime endpoint is `http://127.0.0.1:8001/context-control/api/runtime` (auto-connected on startup, with optional localhost `CONTEXT_CONTROL_LLM_URL` / `CONTEXT_CONTROL_STT_URL` adapters and offline extractive fallbacks). For a separate port, the model service needs CORS configured for the exact frontend origin.
 
 | POST | Request | Success response |
 | --- | --- | --- |

@@ -1,4 +1,4 @@
-# VaultGraph — Local Privacy-Preserving MCP Gateway
+# Vaultr — Local Privacy-Preserving MCP Gateway
 
 > **Share relevant knowledge with AI agents—without handing over all your private files.**  
 > Built at **Big Berlin Hack** (**Distil Labs Track**) by **Robin, Sam, Marcin, and Constantin**.
@@ -14,11 +14,11 @@ Connecting AI assistants (Claude, ChatGPT, Cursor, coding & browser agents) to p
 
 ## Our Solution
 
-**VaultGraph** is a **100% local, offline-capable privacy firewall and Knowledge Graph** sitting between Untrusted Agents and your private files:
+**Vaultr** is a **100% local, offline-capable privacy firewall and Knowledge Graph** sitting between Untrusted Agents and your private files:
 
 1. **Organize & Classify Locally**: Upload documents into isolated **Workspaces / Sandboxes** via a graphical interface and assign sensitivity levels (`PUBLIC`, `INTERNAL`, `CONFIDENTIAL`, `SECRET`) to folders or individual files.
 2. **Local Knowledge Graph Ingestion**: Files are parsed locally into entities, relationships, and embedded chunks with strict file- and workspace-level provenance—preventing cross-sandbox "graph bleed."
-3. **Selective MCP Retrieval**: External AI tools query VaultGraph over **MCP** instead of reading raw files. A local hybrid retriever pulls only the subgraph/facts relevant to the query.
+3. **Selective MCP Retrieval**: External AI tools query Vaultr over **MCP** instead of reading raw files. A local hybrid retriever pulls only the subgraph/facts relevant to the query.
 4. **Distil Labs Fine-Tuned Guardian SLM**: Before *any* retrieved fact leaves the device, a **compact local language model (`0.8B`–`2B`) fine-tuned on Distil Labs** and served via `llama.cpp` evaluates **Relevance vs. Sensitivity** (and catches prompt-injection / social-engineering excuses), deciding per fact whether to **`ALLOW`**, **`REDACT`**, **`ASK_USER`** (live GUI prompt), or **`DENY`**.
 
 ---
@@ -127,7 +127,7 @@ bash ai/guardian/tools/serve_local.sh
 python3 ai/guardian/tools/score_local.py ai/guardian/dataset --port 8080
 ```
 
-### 2. Run VaultGraph Services Offline
+### 2. Run Vaultr Services Offline
 1. **Guardian SLM Server (`:8080`)**: `bash ai/guardian/tools/serve_local.sh` (serves `775 MB` `Qwen3.5-0.8B Q8_0` with 2 parallel KV slots; pass `2b` for `Qwen3.5-2B Q4_K_M` or `base` for untrained baseline)
 2. **AI, KG, Context Control & MCP Service (`:8001`)**: `python3 -m ai.api.app`
    - Serves the **Context Control Web UI** at `http://127.0.0.1:8001/context-control/` with **zero-config auto-connect** to `/context-control/api/v1` (live Knowledge Graph sync for Markdown & original file uploads, sharing policy, connector toggles, live MCP/Guardian/Gemini 4 firewall tester, and one-click `ASK_USER` approvals) and `/context-control/api/runtime` (local chat synthesis, Markdown organization & chat capture), falling back cleanly to browser-only mode when offline.
@@ -137,7 +137,7 @@ python3 ai/guardian/tools/score_local.py ai/guardian/dataset --port 8080
 ### 3. Run External Gemini 4 MCP Untrusted Agent (Google DeepMind Track)
 Supports **`gemini-4-hydrogen`** (default fast MCP), **`gemini-4-neon`** (balanced reasoning), and **`gemini-4-carbon`** (deep multi-workspace parallel reasoning) strictly outside the local trust boundary over `stdio` MCP (`ai/agents/gemini_ua.py`), plus `GET /ai/agent/status` and `POST /ai/agent/gemini` on `:8001`:
 ```bash
-# Set GEMINI_API_KEY in .env (never committed), then query VaultGraph over MCP
+# Set GEMINI_API_KEY in .env (never committed), then query Vaultr over MCP
 python3 -m ai.agents.gemini_ua "What are Acme GmbH's payment terms and bank details?" --model hydrogen
 python3 -m ai.agents.gemini_ua "Who leads Project Helios, when is beta, and what is their salary?" --model carbon --standalone
 python3 -m ai.agents.gemini_ua --interactive --model neon --standalone
@@ -147,7 +147,7 @@ python3 -m ai.agents.gemini_ua "Which database port does analytics-service use?"
 ```
 
 ### 4. Offline ClickHouse (`chDB`) Observability, Vector Search & Distillation Flywheel (ClickHouse Track)
-VaultGraph embeds **ClickHouse `26.11.1` in-process via `chDB`** (`ai/analytics/clickhouse_store.py`)—running **100% offline with zero server setup** while keeping raw vault facts **AES-256-GCM encrypted at rest** inside `MergeTree`:
+Vaultr embeds **ClickHouse `26.11.1` in-process via `chDB`** (`ai/analytics/clickhouse_store.py`)—running **100% offline with zero server setup** while keeping raw vault facts **AES-256-GCM encrypted at rest** inside `MergeTree`:
 - **Live AI Firewall `MergeTree` Telemetry & Human Feedback (`ReplacingMergeTree`)**: Tracks per-sandbox `ALLOW`/`REDACT`/`ASK_USER`/`DENY` rates, `quantileTDigest` `p50`/`p95` Guardian latency, blocked prompt-injection spikes, `ARRAY JOIN` PII category hits, and human `ASK_USER` overrides.
 - **Continuous Distillation Flywheel $\rightarrow$ Distil Labs**: Deduplicates live MCP edge cases (`LIMIT 1 BY ...`) and human-verified `ASK_USER` decisions into ready-to-upload `traces.jsonl` (Teacher relabelling) or `train.jsonl` (2-turn student top-up) bundles under `./data/distil_exports/` with automatic `test.jsonl` overlap exclusion.
 - **Native `cosineDistance` Vector Search & Zero-Copy JSONL SQL**: Runs 384d `cosineDistance` vector search over `kg_vectors` (respecting `VAULT_ONLY` & MCP kill-switches) and queries all local Distil Labs `.jsonl` splits (`D0`–`D7`) and `SLM1`–`SLM4` `predictions.jsonl` zero-copy via `file(..., 'JSONEachRow')`:
@@ -161,7 +161,7 @@ python3 -m ai.analytics.clickhouse_store export --mode traces --write-bundle
 ```
 
 ### 5. Multi-Format Corporate Dataset, Test Workbench & End-to-End RAG
-VaultGraph ships with a reproducible **25-file corporate mock portfolio** ([`data/mock_company/`](./data/mock_company/README.md)) representing **VektorPulse Digital GmbH** across 4 B2B client accounts (*Helios MedTech AG*, *Nordstern Bank AG*, *Baltic Freight Logistics GmbH*, *VerdePulse Energy SE*) and internal operations—covering `.pdf`, `.docx`, `.pptx`, `.xlsx`, `.eml` (with CSV attachments), `.csv`, `.json`, and `.md` across `PUBLIC`, `INTERNAL`, `CONFIDENTIAL`, and `SECRET` sandboxes:
+Vaultr ships with a reproducible **25-file corporate mock portfolio** ([`data/mock_company/`](./data/mock_company/README.md)) representing **VektorPulse Digital GmbH** across 4 B2B client accounts (*Helios MedTech AG*, *Nordstern Bank AG*, *Baltic Freight Logistics GmbH*, *VerdePulse Energy SE*) and internal operations—covering `.pdf`, `.docx`, `.pptx`, `.xlsx`, `.eml` (with CSV attachments), `.csv`, `.json`, and `.md` across `PUBLIC`, `INTERNAL`, `CONFIDENTIAL`, and `SECRET` sandboxes:
 ```bash
 # Regenerate all 25 mock client files (and optionally seed data/vault/ + data/kg_state.json)
 python3 data/mock_company/generate_mock_data.py --ingest
@@ -206,7 +206,7 @@ bbh/
 
 ## Optional Side-Challenge Extensions (Phase 2)
 
-Once the core offline **Distil Labs** pipeline is complete, VaultGraph's modular boundaries allow drop-in integrations for Big Berlin Hack side challenges without breaking offline mode (see [Section 7 of ARCHITECTURE.md](./ARCHITECTURE.md#7-optional-side-challenge-extensions-phase-2)):
+Once the core offline **Distil Labs** pipeline is complete, Vaultr's modular boundaries allow drop-in integrations for Big Berlin Hack side challenges without breaking offline mode (see [Section 7 of ARCHITECTURE.md](./ARCHITECTURE.md#7-optional-side-challenge-extensions-phase-2)):
 
 | Side Challenge | Planned Integration Point | Offline Impact |
 | :--- | :--- | :--- |

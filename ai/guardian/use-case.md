@@ -1,4 +1,4 @@
-# Distil Labs Hackathon — Phase 1 Use Case (`VaultGraph Guardian`)
+# Distil Labs Hackathon — Phase 1 Use Case (`Vaultr Guardian`)
 
 ## 1. The Task in One Sentence
 Evaluate a single Knowledge Graph fact retrieved for an Untrusted Agent's MCP query against workspace sensitivity and stated purpose, outputting strict JSON with `decision` (`ALLOW`, `REDACT`, `ASK_USER`, or `DENY`), a sanitized `safe_fact` (or `null`), and a concise `reason`.

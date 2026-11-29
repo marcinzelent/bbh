@@ -160,7 +160,7 @@ sequenceDiagram
 #### Anti-Bleed Graph Provenance
 If `"Acme Corp"` appears in both a `PUBLIC` press release and a `SECRET` acquisition memo, merging `"Acme Corp"` into one node without edge provenance leaks secret facts during graph traversal.
 
-VaultGraph prevents cross-sandbox bleed via two rules:
+Vaultr prevents cross-sandbox bleed via two rules:
 1. **Provenance on Every Edge & Chunk**: Sensitivity belongs to **facts/edges and chunks**, not global entity nodes:
    ```json
    {
@@ -458,7 +458,7 @@ All ClickHouse endpoints execute **100% offline in-process** via `chdb` (`ClickH
 - `POST /ai/analytics/distillation-export` (`{ mode: "traces" | "train", workspace_id, scrub_raw_secrets, limit, write_bundle }`) $\rightarrow$ Deduplicates live MCP evaluations (`LIMIT 1 BY ...`) + gold-standard human `ASK_USER` overrides (`ReplacingMergeTree`) into a ready-to-upload Distil Labs Dataset bundle (`./data/distil_exports/chdb-<mode>-<timestamp>/`) with zero overlap against frozen `test.jsonl`.
 
 ### 5.7 Context Control Frontend $\leftrightarrow$ AI Backend Bridge (`ai/api/context_control.py`, `ai/api/context_control_runtime.py`)
-When `python3 -m ai.api.app` runs on `:8001`, VaultGraph hosts `frontend/context-control/` at `/context-control/` and bridges the UI directly to `KnowledgeGraphStore`, `OrchestratorPipeline`, `GuardianClient`, and `VaultGraphMCPDispatcher` (strictly restricted to localhost `Origin`/`Host` with CSRF & ETag concurrency checks):
+When `python3 -m ai.api.app` runs on `:8001`, Vaultr hosts `frontend/context-control/` at `/context-control/` and bridges the UI directly to `KnowledgeGraphStore`, `OrchestratorPipeline`, `GuardianClient`, and `VaultGraphMCPDispatcher` (strictly restricted to localhost `Origin`/`Host` with CSRF & ETag concurrency checks):
 - **Auto-Connect & Encrypted Persistence**: `workspace.js` (`defaultEndpoints`) auto-connects to `/context-control/api/v1` and `/context-control/api/runtime` out of the box, falling back silently to browser-only `IndexedDB`/`localStorage` mode if `:8001` is unreachable. Connected workspace state (`cc_state` in `database/schema.sql`) is encrypted at rest via AES-256-GCM in SQLite.
 - **Live Markdown & Context Library KG Sync**:
   - Creating, editing, batch-saving, or applying update suggestions on Markdown context files (`BUSINESS.md`, `INVESTORS.md`, etc.) with `If-Match` ETags immediately re-indexes chunks, entities, and triples in `KnowledgeGraphStore`.
@@ -543,7 +543,7 @@ These extensions are intentionally isolated behind clean boundaries so the team 
   - `gemini-4-neon` (`--model neon`): Balanced multi-step reasoning and policy-aware synthesis.
   - `gemini-4-carbon` (`--model carbon`): Deep deliberate reasoning with parallel multi-workspace MCP tool calls.
 - **Live Core Path & `thoughtSignature` Continuity**:
-  1. User gives Gemini 4 a task $\rightarrow$ Gemini 4 dynamically discovers `list_workspaces` and `query_knowledge_graph` from VaultGraph's MCP server (`StdioMCPClient` spawns `python -m ai.mcp_server.server` with `VAULTGRAPH_ADMIN_TOKEN` and cloud keys stripped from the child process).
+  1. User gives Gemini 4 a task $\rightarrow$ Gemini 4 dynamically discovers `list_workspaces` and `query_knowledge_graph` from Vaultr's MCP server (`StdioMCPClient` spawns `python -m ai.mcp_server.server` with `VAULTGRAPH_ADMIN_TOKEN` and cloud keys stripped from the child process).
   2. Multi-turn and parallel `functionCall` $\rightarrow$ `functionResponse` loops preserve Gemini 4 `thoughtSignature` and `thought` parts verbatim while keeping internal thinking tokens out of user-facing answers.
   3. Local **Distil Labs Guardian SLM (`:8080`)** evaluates every candidate fact (`ALLOW` / `REDACT` / `ASK_USER` / `DENY`) and returns sanitized `approved_facts`, `redacted_count`, `blocked_or_filtered_count`, and `pending_user_approvals` (never exposing raw files or `approval_id` capabilities).
   4. Verified live against `guardian-0.8b-q8_0.gguf` (`:8080`): `gemini-4-hydrogen` (`finance` IBAN `REDACT`), `gemini-4-carbon` (parallel `engineering` + `hr` `ALLOW` + salary `REDACT`), and `gemini-4-neon` (`personal-tax` `SECRET` `ASK_USER` hold) with **0 leaked secrets**.
@@ -573,7 +573,7 @@ flowchart LR
 ```
 
 - **100% Offline In-Process Architecture (`chDB` `4.5.1` / ClickHouse `26.11.1`)**:
-  1. **Encrypted-at-Rest `MergeTree` AI Firewall Observability**: Logs every MCP query, per-fact Guardian decision (`ALLOW`/`REDACT`/`ASK_USER`/`DENY`), `quantileTDigest` `p50`/`p95` latency (`ms`), blocked prompt-injection/fishing flags, and `ARRAY JOIN` PII category counts—while encrypting raw vault `candidate_fact` strings with VaultGraph's **AES-256-GCM `VaultCipher`** before writing to `MergeTree`. Concurrent processes (`:8001`, `:8050`, standalone `mcp_server` subprocesses) isolate namespaces cleanly and auto-fallback on file-lock contention.
+  1. **Encrypted-at-Rest `MergeTree` AI Firewall Observability**: Logs every MCP query, per-fact Guardian decision (`ALLOW`/`REDACT`/`ASK_USER`/`DENY`), `quantileTDigest` `p50`/`p95` latency (`ms`), blocked prompt-injection/fishing flags, and `ARRAY JOIN` PII category counts—while encrypting raw vault `candidate_fact` strings with Vaultr's **AES-256-GCM `VaultCipher`** before writing to `MergeTree`. Concurrent processes (`:8001`, `:8050`, standalone `mcp_server` subprocesses) isolate namespaces cleanly and auto-fallback on file-lock contention.
   2. **Native `cosineDistance` Vector Search (`kg_vectors`)**: Indexes 384d Knowledge Graph edge & chunk embeddings in ClickHouse (`Array(Float32)`) and executes `cosineDistance(embedding, {qvec:Array(Float32)})` strictly pre-filtered by active MCP kill-switches, `VAULT_ONLY` exclusions, customer/case scope, and per-user ACLs.
   3. **Zero-Copy Distil Labs JSONL Analytics & Continuous Distillation Flywheel**: Queries `test.jsonl`, `train.jsonl` (`D0`–`D7`), and Teacher/SLM `predictions.jsonl` zero-copy in place via `file(..., 'JSONEachRow')` (~245 ms across 3,862 dataset rows + 7 model eval runs), and exports curated live MCP edge cases + human `ASK_USER` overrides into ready-to-upload Distil Labs bundles (`./data/distil_exports/`).
 
